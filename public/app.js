@@ -1,5 +1,7 @@
 const $ = s => document.querySelector(s);
 let me = null, activeRequest = null, socket = null;
+let reconnectTimer = null, reconnectAttempts = 0, socketManuallyClosed = false;
+const seenMessageIds = new Set();
 const deviceKey = "seria_admin_device_id";
 const deviceId = () => {
   let v = localStorage.getItem(deviceKey);
@@ -96,10 +98,30 @@ $("#requestForm").addEventListener("submit", async e => {
 $("#refreshBtn").addEventListener("click", loadRequests);
 $("#closeChat").addEventListener("click", () => { closeSocket(); $("#chatPanel").classList.add("hidden"); activeRequest=null; });
 $("#messageForm").addEventListener("submit", async e => {
-  e.preventDefault(); if(!activeRequest) return;
-  const field=e.currentTarget.elements.body, text=field.value.trim(); if(!text)return;
-  try { await api("/api/messages",{method:"POST",body:JSON.stringify({requestId:activeRequest,body:text})}); field.value=""; }
-  catch(err){ notice(err.message,true); }
+  e.preventDefault();
+  if (!activeRequest) return;
+  const form = e.currentTarget;
+  const field = form.elements.body;
+  const text = field.value.trim();
+  if (!text) return;
+
+  const sendButton = form.querySelector("button[type=submit],button:not([type])");
+  if (sendButton) sendButton.disabled = true;
+  try {
+    const result = await api("/api/messages", {
+      method: "POST",
+      body: JSON.stringify({ requestId: activeRequest, body: text })
+    });
+    // DB保存成功時点で送信者の画面にも反映する。WebSocket側の通知と重複しない。
+    if (result.message) addMessage(result.message);
+    field.value = "";
+    setChatConnectionStatus(socket?.readyState === WebSocket.OPEN ? "接続中" : "再接続待機中");
+  } catch (err) {
+    notice(err.message, true);
+  } finally {
+    if (sendButton) sendButton.disabled = false;
+    field.focus();
+  }
 });
 async function loadRequests(){
   try {
@@ -128,26 +150,103 @@ async function loadRequests(){
     }
   } catch(err){ notice(err.message,true); }
 }
-function addMessage(m){
-  const box=$("#chatMessages"), el=document.createElement("div");
-  el.className="message"+(m.sender_id===me.id?" mine":"");
-  const who=document.createElement("small"); who.textContent=`${m.sender_name || "ユーザー"} · ${new Date(m.created_at).toLocaleString("ja-JP")}`;
-  const text=document.createElement("div"); text.textContent=m.body;
-  el.append(who,text); box.append(el); box.scrollTop=box.scrollHeight;
+function setChatConnectionStatus(label) {
+  const el = $("#chatConnectionStatus");
+  if (el) el.textContent = label;
 }
-async function openChat(requestId,title="依頼チャット"){
-  closeSocket(); activeRequest=requestId; $("#chatTitle").textContent=title; $("#chatPanel").classList.remove("hidden");
+function addMessage(m) {
+  if (!m || !m.id || seenMessageIds.has(m.id)) return;
+  seenMessageIds.add(m.id);
+  const box = $("#chatMessages"), el = document.createElement("div");
+  el.className = "message" + (m.sender_id === me.id ? " mine" : "");
+  const who = document.createElement("small");
+  const date = m.created_at?.includes("T") ? new Date(m.created_at) : new Date(String(m.created_at || "").replace(" ", "T") + "Z");
+  who.textContent = `${m.sender_name || "ユーザー"} · ${Number.isNaN(date.getTime()) ? "" : date.toLocaleString("ja-JP")}`;
+  const text = document.createElement("div");
+  text.textContent = m.body || "";
+  el.append(who, text);
+  box.append(el);
+  box.scrollTop = box.scrollHeight;
+}
+async function loadChatHistory(requestId) {
+  if (activeRequest !== requestId) return;
+  const r = await api(`/api/requests/${encodeURIComponent(requestId)}/messages`);
+  if (activeRequest !== requestId) return;
+  r.messages.forEach(addMessage);
+}
+function connectChatSocket(requestId) {
+  if (activeRequest !== requestId || socketManuallyClosed) return;
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  setChatConnectionStatus("接続中…");
+  const ws = new WebSocket(`${protocol}//${location.host}/api/chat/socket?requestId=${encodeURIComponent(requestId)}`);
+  socket = ws;
+
+  ws.addEventListener("open", async () => {
+    if (socket !== ws || activeRequest !== requestId) return;
+    reconnectAttempts = 0;
+    setChatConnectionStatus("接続中");
+    // 接続後に履歴を取得することで、接続前後の取りこぼしを抑える。
+    try { await loadChatHistory(requestId); }
+    catch (err) { notice(`チャット履歴を再取得できませんでした：${err.message}`, true); }
+  });
+
+  ws.addEventListener("message", event => {
+    try {
+      const data = JSON.parse(event.data);
+      if (data.type === "message" && data.message) addMessage(data.message);
+    } catch (err) {
+      console.warn("チャットメッセージの解析に失敗しました。", err);
+    }
+  });
+
+  ws.addEventListener("close", () => {
+    if (socket === ws) socket = null;
+    if (activeRequest !== requestId || socketManuallyClosed) return;
+    setChatConnectionStatus("切断されました。再接続しています…");
+    scheduleChatReconnect(requestId);
+  });
+
+  ws.addEventListener("error", () => {
+    setChatConnectionStatus("通信エラー。再接続しています…");
+    // closeイベント側で再接続を一元管理する。
+  });
+}
+function scheduleChatReconnect(requestId) {
+  if (reconnectTimer || activeRequest !== requestId || socketManuallyClosed) return;
+  reconnectAttempts += 1;
+  const delay = Math.min(30000, 1000 * (2 ** Math.min(reconnectAttempts - 1, 5)));
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectChatSocket(requestId);
+  }, delay);
+}
+async function openChat(requestId, title = "依頼チャット") {
+  closeSocket();
+  activeRequest = requestId;
+  socketManuallyClosed = false;
+  reconnectAttempts = 0;
+  seenMessageIds.clear();
+  $("#chatTitle").textContent = title;
+  $("#chatPanel").classList.remove("hidden");
   $("#chatMessages").replaceChildren();
-  try {
-    const r=await api(`/api/requests/${encodeURIComponent(requestId)}/messages`);
-    r.messages.forEach(addMessage);
-    const protocol=location.protocol==="https:"?"wss:":"ws:";
-    socket=new WebSocket(`${protocol}//${location.host}/api/chat/socket?requestId=${encodeURIComponent(requestId)}`);
-    socket.addEventListener("message", e => { try { const data=JSON.parse(e.data); if(data.type==="message" && data.message.sender_id!==me.id)addMessage(data.message); } catch{} });
-    socket.addEventListener("close",()=>{ if(activeRequest===requestId) notice("チャット接続が切れました。ページを更新してください。",true); });
-  } catch(err){ notice(err.message,true); }
+  setChatConnectionStatus("接続しています…");
+  // WebSocket接続に失敗しても、保存済み履歴は先に表示する。
+  loadChatHistory(requestId).catch(err => notice(err.message, true));
+  connectChatSocket(requestId);
 }
-function closeSocket(){ if(socket){socket.close();socket=null;} }
+function closeSocket() {
+  socketManuallyClosed = true;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (socket) {
+    const oldSocket = socket;
+    socket = null;
+    oldSocket.close(1000, "Chat closed by user");
+  }
+  setChatConnectionStatus("未接続");
+}
 async function boot(){
   try {
     const r=await api("/api/me"); me=r.user;
