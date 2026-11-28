@@ -108,11 +108,20 @@ async function canReadRequest(env, requestId, user) {
 }
 async function broadcast(env, requestId, payload) {
   const stub = env.CHAT_ROOMS.get(env.CHAT_ROOMS.idFromName(requestId));
-  await stub.fetch("https://chat.internal/broadcast", {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-internal-secret": env.INTERNAL_SECRET || "" },
-    body: JSON.stringify(payload)
-  });
+  try {
+    const response = await stub.fetch("https://chat.internal/broadcast", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-internal-secret": env.INTERNAL_SECRET || "" },
+      body: JSON.stringify(payload)
+    });
+    if (!response.ok) {
+      console.error("Chat broadcast rejected", response.status);
+    }
+  } catch (error) {
+    // メッセージ本体は先にD1へ保存済み。通知失敗で送信全体を失敗扱いにせず、
+    // クライアントの再接続後にD1の履歴から復元する。
+    console.error("Chat broadcast failed", error);
+  }
 }
 function errorResponse(error) {
   const message = error?.message || "処理に失敗しました。";
@@ -138,11 +147,23 @@ export class ChatRoom {
       const payload = await request.json();
       const data = JSON.stringify(payload);
       for (const ws of this.state.getWebSockets()) {
-        try { ws.send(data); } catch {}
+        try {
+          if (ws.readyState === WebSocket.OPEN) ws.send(data);
+          else ws.close(1001, "Connection is not open");
+        } catch (error) {
+          console.warn("Removing an unusable chat socket", error);
+          try { ws.close(1011, "Delivery failed"); } catch {}
+        }
       }
       return new Response("ok");
     }
     return new Response("Not found", { status: 404 });
+  }
+  webSocketClose(_webSocket, code, reason) {
+    console.log("Chat WebSocket closed", code, reason || "");
+  }
+  webSocketError(_webSocket, error) {
+    console.warn("Chat WebSocket error", error);
   }
 }
 export default {
