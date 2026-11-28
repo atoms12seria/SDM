@@ -320,10 +320,15 @@ export default {
           const content = String(data.body || "").trim().slice(0, 5000);
           if (!title || !content) return json({ error: "タイトルと依頼内容を入力してください。" }, 400);
           const requestId = id();
-          await env.DB.prepare("INSERT INTO requests(id,user_id,title,category,body) VALUES(?,?,?,?,?)")
-            .bind(requestId, user.id, title, category, content).run();
+          // 1ユーザー最大3ルーム。上限判定と作成を単一SQLで実行する。
+          const created = await env.DB.prepare(
+            "INSERT INTO requests(id,user_id,title,category,body) SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM requests WHERE user_id=?) < 3"
+          ).bind(requestId, user.id, title, category, content, user.id).run();
+          if (!created.meta || created.meta.changes !== 1) {
+            return json({ error: "作成できるルームは最大3つです。既存のルームを削除すると新しく作成できます。" }, 409);
+          }
           await env.DB.prepare("INSERT INTO messages(id,request_id,sender_id,body) VALUES(?,?,?,?)")
-            .bind(id(), requestId, user.id, `依頼を送信しました。\n${content}`).run();
+            .bind(id(), requestId, user.id, `依頼を送信しました。\\n${content}`).run();
           return json({ ok: true, requestId }, 201);
         }
 
@@ -333,7 +338,9 @@ export default {
           const rows = user.role === "admin"
             ? await env.DB.prepare("SELECT r.*,u.display_name AS user_name,u.email AS user_email FROM requests r JOIN users u ON u.id=r.user_id ORDER BY r.updated_at DESC").all()
             : await env.DB.prepare("SELECT * FROM requests WHERE user_id=? ORDER BY updated_at DESC").bind(user.id).all();
-          return json({ requests: rows.results || [] });
+          const roomCount = user.role === "admin" ? null :
+            (await env.DB.prepare("SELECT COUNT(*) AS count FROM requests WHERE user_id=?").bind(user.id).first())?.count || 0;
+          return json({ requests: rows.results || [], roomCount, roomLimit: 3 });
         }
 
         if (url.pathname.startsWith("/api/requests/") && url.pathname.endsWith("/messages") && request.method === "GET") {
@@ -444,6 +451,23 @@ export default {
           const results = await env.DB.batch(statements);
           if (!results[1]?.meta?.changes) return json({ error: "削除処理を完了できませんでした。対象または確認コードの状態を確認してください。" }, 409);
           return json({ ok: true, message: mode === "anonymize" ? "アカウントを匿名化しました。依頼・チャット履歴は保持されています。" : "アカウントと関連する依頼・チャット履歴を削除しました。" });
+        }
+
+        if (url.pathname.startsWith("/api/admin/requests/") && request.method === "DELETE" &&
+            !url.pathname.endsWith("/messages")) {
+          const user = await requireUser(request, env);
+          await requireAdmin(request, env, user);
+          const requestId = url.pathname.split("/")[4] || "";
+          const room = await env.DB.prepare("SELECT id,user_id,title FROM requests WHERE id=?").bind(requestId).first();
+          if (!room) return json({ error: "削除対象のルームが見つかりません。" }, 404);
+          await env.DB.batch([
+            env.DB.prepare("DELETE FROM requests WHERE id=?").bind(requestId),
+            env.DB.prepare(
+              "INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)"
+            ).bind(id(), user.id, "room_delete", requestId, `ルーム「${room.title}」と関連チャットを削除（依頼者: ${room.user_id}）`)
+          ]);
+          await broadcast(env, requestId, { type: "room-deleted", requestId });
+          return json({ ok: true, message: "ルームと関連チャットを削除しました。" });
         }
 
         if (url.pathname.startsWith("/api/admin/requests/") && url.pathname.endsWith("/messages") && request.method === "DELETE") {

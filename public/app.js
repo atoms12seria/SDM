@@ -174,6 +174,13 @@ async function loadRequests(){
   try {
     const r=await api("/api/requests");
     const list=$("#requestList"); list.replaceChildren();
+    if (me.role !== "admin") {
+      const count = Number(r.roomCount || 0);
+      const limit = Number(r.roomLimit || 3);
+      $("#roomLimitNotice").textContent = `作成中のルーム：${count}/${limit}（ルームを削除すると新しく作成できます）`;
+      const submit = $("#requestForm").querySelector("button[type=submit],button:not([type])");
+      if (submit) submit.disabled = count >= limit;
+    }
     if(!r.requests.length){ list.innerHTML='<p class="muted">まだ依頼はありません。</p>'; return; }
     for(const item of r.requests){
       const button=document.createElement("button"); button.className="request-item";
@@ -192,7 +199,28 @@ async function loadRequests(){
           try { await api("/api/admin/status",{method:"PATCH",body:JSON.stringify({requestId:item.id,status:select.value})}); notice("依頼の状態を更新しました。"); }
           catch(err){ notice(err.message,true); }
         });
-        controls.append(select); list.append(controls);
+        controls.append(select);
+        const removeRoom = document.createElement("button");
+        removeRoom.className = "danger";
+        removeRoom.textContent = "ルーム削除";
+        removeRoom.addEventListener("click", async (event) => {
+          event.stopPropagation();
+          if (me?.role !== "admin") return;
+          if (!confirm(`「${item.title}」のルームと関連するチャット履歴を完全に削除します。\\nこの操作は取り消せません。続行しますか？`)) return;
+          try {
+            await api(`/api/admin/requests/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+            if (activeRequest === item.id) {
+              closeSocket();
+              activeRequest = null;
+              $("#chatPanel").classList.add("hidden");
+              $("#chatMessages").replaceChildren();
+            }
+            notice("ルームと関連チャットを削除しました。");
+            await loadRequests();
+          } catch (err) { notice(err.message, true); }
+        });
+        controls.append(removeRoom);
+        list.append(controls);
       }
     }
   } catch(err){ notice(err.message,true); }
@@ -269,6 +297,15 @@ async function connectChatSocket(requestId) {
         if (data.type === "message-deleted" && data.requestId === activeRequest) {
           document.querySelector(`[data-message-id="${CSS.escape(data.messageId)}"]`)?.remove();
           seenMessageIds.delete(data.messageId);
+        }
+        if (data.type === "room-deleted" && data.requestId === activeRequest) {
+          closeSocket();
+          activeRequest = null;
+          $("#chatPanel").classList.add("hidden");
+          $("#chatMessages").replaceChildren();
+          notice("このルームは管理者によって削除されました。");
+          loadRequests();
+          return;
         }
         if (data.type === "chat-cleared" && data.requestId === activeRequest) {
           $("#chatMessages").replaceChildren(); seenMessageIds.clear();
