@@ -12,6 +12,40 @@ const sha256 = async value => {
   const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
   return [...new Uint8Array(digest)].map(x => x.toString(16).padStart(2, "0")).join("");
 };
+const base64urlEncode = bytes => btoa(String.fromCharCode(...bytes))
+  .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+const base64urlDecode = value => {
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized + "=".repeat((4 - normalized.length % 4) % 4);
+  return Uint8Array.from(atob(padded), c => c.charCodeAt(0));
+};
+async function signChatTicket(env, claims) {
+  if (!env.INTERNAL_SECRET) throw new Error("チャット接続の署名設定がありません。");
+  const key = await crypto.subtle.importKey(
+    "raw", encoder.encode(env.INTERNAL_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
+  );
+  const payload = base64urlEncode(encoder.encode(JSON.stringify(claims)));
+  const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(payload)));
+  return `${payload}.${base64urlEncode(signature)}`;
+}
+async function verifyChatTicket(env, token) {
+  if (!env.INTERNAL_SECRET || typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  try {
+    const key = await crypto.subtle.importKey(
+      "raw", encoder.encode(env.INTERNAL_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]
+    );
+    const valid = await crypto.subtle.verify("HMAC", key, base64urlDecode(parts[1]), encoder.encode(parts[0]));
+    if (!valid) return null;
+    const claims = JSON.parse(new TextDecoder().decode(base64urlDecode(parts[0])));
+    if (!claims || !claims.userId || !claims.deviceId || !claims.requestId ||
+        !Number.isInteger(claims.exp) || claims.exp < now() || claims.exp > now() + 120) return null;
+    return claims;
+  } catch {
+    return null;
+  }
+}
 const passwordHash = async password => {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
@@ -318,12 +352,42 @@ export default {
           return json({ ok: true });
         }
 
+        if (url.pathname === "/api/chat/socket-ticket" && request.method === "POST") {
+          const user = await requireUser(request, env);
+          if (user.role !== "admin") return json({ error: "管理者専用です。" }, 403);
+          await requireAdmin(request, env, user);
+          const data = await body(request);
+          const requestId = String(data.requestId || "");
+          const access = await canReadRequest(env, requestId, user);
+          if (!access) return json({ error: "このチャットを閲覧する権限がありません。" }, 403);
+          const deviceId = request.headers.get("X-Device-Id") || "";
+          const ticket = await signChatTicket(env, {
+            userId: user.id,
+            deviceId,
+            requestId,
+            exp: now() + 60
+          });
+          return json({ ticket, expiresIn: 60 });
+        }
+
         if (url.pathname === "/api/chat/socket" && request.method === "GET") {
           const user = await requireUser(request, env);
           const requestId = url.searchParams.get("requestId") || "";
           const access = await canReadRequest(env, requestId, user);
           if (!access) return json({ error: "このチャットを閲覧する権限がありません。" }, 403);
-          if (user.role === "admin") await requireAdmin(request, env, user);
+          if (user.role === "admin") {
+            // WebSocket APIでは独自HTTPヘッダーを指定できないため、
+            // 事前に端末認証済みAPIで発行した短時間有効の署名付きチケットを検証する。
+            const claims = await verifyChatTicket(env, url.searchParams.get("ticket") || "");
+            if (!claims || claims.userId !== user.id || claims.requestId !== requestId) {
+              return json({ error: "管理者チャット接続の認証に失敗しました。再接続してください。" }, 403);
+            }
+            const device = await env.DB.prepare(
+              "SELECT id FROM devices WHERE id=? AND user_id=? AND approved=1"
+            ).bind(claims.deviceId, user.id).first();
+            if (!device) return json({ error: "管理者端末の登録を確認できません。" }, 403);
+            await env.DB.prepare("UPDATE devices SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?").bind(claims.deviceId).run();
+          }
           const stub = env.CHAT_ROOMS.get(env.CHAT_ROOMS.idFromName(requestId));
           const headers = new Headers(request.headers);
           headers.set("X-Verified-User", user.id);

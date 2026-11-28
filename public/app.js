@@ -1,6 +1,6 @@
 const $ = s => document.querySelector(s);
 let me = null, activeRequest = null, socket = null;
-let reconnectTimer = null, reconnectAttempts = 0, socketManuallyClosed = false;
+let reconnectTimer = null, reconnectAttempts = 0, socketManuallyClosed = false, socketConnecting = false;
 const seenMessageIds = new Set();
 const deviceKey = "seria_admin_device_id";
 const deviceId = () => {
@@ -174,14 +174,28 @@ async function loadChatHistory(requestId) {
   if (activeRequest !== requestId) return;
   r.messages.forEach(addMessage);
 }
-function connectChatSocket(requestId) {
-  if (activeRequest !== requestId || socketManuallyClosed) return;
+async function connectChatSocket(requestId) {
+  if (activeRequest !== requestId || socketManuallyClosed || socket || socketConnecting) return;
+  socketConnecting = true;
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
   setChatConnectionStatus("接続中…");
-  const ws = new WebSocket(`${protocol}//${location.host}/api/chat/socket?requestId=${encodeURIComponent(requestId)}`);
-  socket = ws;
+  try {
+    let ticket = "";
+    if (me?.role === "admin") {
+      // 管理者端末の確認は通常APIで行い、WebSocket用の短期チケットを取得する。
+      const result = await api("/api/chat/socket-ticket", {
+        method: "POST",
+        body: JSON.stringify({ requestId })
+      });
+      ticket = result.ticket;
+    }
+    if (activeRequest !== requestId || socketManuallyClosed) return;
+    const query = new URLSearchParams({ requestId });
+    if (ticket) query.set("ticket", ticket);
+    const ws = new WebSocket(`${protocol}//${location.host}/api/chat/socket?${query.toString()}`);
+    socket = ws;
 
-  ws.addEventListener("open", async () => {
+    ws.addEventListener("open", async () => {
     if (socket !== ws || activeRequest !== requestId) return;
     reconnectAttempts = 0;
     setChatConnectionStatus("接続中");
@@ -190,26 +204,35 @@ function connectChatSocket(requestId) {
     catch (err) { notice(`チャット履歴を再取得できませんでした：${err.message}`, true); }
   });
 
-  ws.addEventListener("message", event => {
-    try {
-      const data = JSON.parse(event.data);
-      if (data.type === "message" && data.message) addMessage(data.message);
-    } catch (err) {
-      console.warn("チャットメッセージの解析に失敗しました。", err);
+    ws.addEventListener("message", event => {
+      try {
+        const data = JSON.parse(event.data);
+        if (data.type === "message" && data.message) addMessage(data.message);
+      } catch (err) {
+        console.warn("チャットメッセージの解析に失敗しました。", err);
+      }
+    });
+
+    ws.addEventListener("close", () => {
+      if (socket === ws) socket = null;
+      if (activeRequest !== requestId || socketManuallyClosed) return;
+      setChatConnectionStatus("切断されました。再接続しています…");
+      scheduleChatReconnect(requestId);
+    });
+
+    ws.addEventListener("error", () => {
+      setChatConnectionStatus("通信エラー。再接続しています…");
+      // closeイベント側で再接続を一元管理する。
+    });
+  } catch (err) {
+    if (activeRequest === requestId && !socketManuallyClosed) {
+      setChatConnectionStatus(`接続準備に失敗しました。再試行します…`);
+      console.warn("チャット接続の準備に失敗しました。", err);
+      scheduleChatReconnect(requestId);
     }
-  });
-
-  ws.addEventListener("close", () => {
-    if (socket === ws) socket = null;
-    if (activeRequest !== requestId || socketManuallyClosed) return;
-    setChatConnectionStatus("切断されました。再接続しています…");
-    scheduleChatReconnect(requestId);
-  });
-
-  ws.addEventListener("error", () => {
-    setChatConnectionStatus("通信エラー。再接続しています…");
-    // closeイベント側で再接続を一元管理する。
-  });
+  } finally {
+    socketConnecting = false;
+  }
 }
 function scheduleChatReconnect(requestId) {
   if (reconnectTimer || activeRequest !== requestId || socketManuallyClosed) return;
@@ -236,6 +259,7 @@ async function openChat(requestId, title = "依頼チャット") {
 }
 function closeSocket() {
   socketManuallyClosed = true;
+  socketConnecting = false;
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
