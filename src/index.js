@@ -374,9 +374,88 @@ export default {
           const user = await requireUser(request, env);
           await requireAdmin(request, env, user);
           const rows = await env.DB.prepare(
-            "SELECT id,email,display_name,created_at,email_verified_at FROM users WHERE role='user' ORDER BY created_at DESC LIMIT 200"
+            "SELECT id,email,display_name,created_at,email_verified_at FROM users WHERE role='user' ORDER BY created_at DESC LIMIT 1000"
           ).all();
           return json({ users: rows.results || [] });
+        }
+
+        if (url.pathname === "/api/admin/emails/send" && request.method === "POST") {
+          const admin = await requireUser(request, env);
+          await requireAdmin(request, env, admin);
+          if (!env.RESEND_API_KEY || !env.EMAIL_FROM) return json({ error: "メール送信設定が未完了です。" }, 503);
+
+          const data = await body(request);
+          const subject = String(data.subject || "").trim();
+          const content = String(data.content || "").trim();
+          const targetUserId = String(data.targetUserId || "");
+          if (!subject || subject.length > 120) return json({ error: "件名は1〜120文字で入力してください。" }, 400);
+          if (!content || content.length > 10000) return json({ error: "本文は1〜10,000文字で入力してください。" }, 400);
+          if (targetUserId !== "all" && !targetUserId) return json({ error: "送信先を選択してください。" }, 400);
+
+          let recipients;
+          if (targetUserId === "all") {
+            const rows = await env.DB.prepare(
+              "SELECT id,email FROM users WHERE role='user' AND email_verified_at IS NOT NULL ORDER BY created_at ASC LIMIT 1001"
+            ).all();
+            recipients = rows.results || [];
+          } else {
+            const target = await env.DB.prepare(
+              "SELECT id,email FROM users WHERE id=? AND role='user' AND email_verified_at IS NOT NULL"
+            ).bind(targetUserId).first();
+            recipients = target ? [target] : [];
+          }
+          if (!recipients.length) return json({ error: "送信可能な確認済みユーザーが見つかりません。" }, 404);
+          if (recipients.length > 1000) return json({ error: "一度に送信できるのは最大1,000人です。対象を分けて送信してください。" }, 400);
+          const recentSend = await env.DB.prepare(
+            "SELECT id FROM admin_audit_logs WHERE admin_id=? AND action IN ('email_broadcast','email_individual') AND created_at>datetime('now','-10 seconds') LIMIT 1"
+          ).bind(admin.id).first();
+          if (recentSend) return json({ error: "連続送信を防ぐため、少し待ってから再送信してください。" }, 429);
+
+          const escaped = content.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+            .replace(/\"/g, "&quot;").replace(/'/g, "&#39;");
+          const html = `<div style="font-family:Arial,sans-serif;line-height:1.7;white-space:pre-wrap">${escaped.replace(/\r?\n/g, "<br>")}</div>`;
+          let sent = 0;
+          let failed = 0;
+          let failureDetail = "";
+          for (let offset = 0; offset < recipients.length; offset += 100) {
+            const batch = recipients.slice(offset, offset + 100).map(recipient => ({
+              from: env.EMAIL_FROM,
+              to: [recipient.email],
+              subject,
+              html,
+              text: content
+            }));
+            try {
+              const response = await fetch("https://api.resend.com/emails/batch", {
+                method: "POST",
+                headers: {
+                  "Authorization": `Bearer ${env.RESEND_API_KEY}`,
+                  "Content-Type": "application/json",
+                  "Idempotency-Key": `sdm-admin-${id()}`
+                },
+                body: JSON.stringify(batch)
+              });
+              const result = await response.json().catch(() => null);
+              if (!response.ok) {
+                failed += batch.length;
+                failureDetail = result?.message || result?.error || `HTTP ${response.status}`;
+                break;
+              }
+              sent += batch.length;
+            } catch (error) {
+              failed += batch.length;
+              failureDetail = "メール配信サービスとの通信に失敗しました。";
+              break;
+            }
+          }
+          if (failureDetail) failed = recipients.length - sent;
+          await env.DB.prepare(
+            "INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)"
+          ).bind(id(), admin.id, targetUserId === "all" ? "email_broadcast" : "email_individual",
+            targetUserId === "all" ? "all_verified_users" : targetUserId,
+            JSON.stringify({ subject, requested: recipients.length, sent, failed, failure: failureDetail || null })).run();
+          if (failed) return json({ ok: false, sent, failed, error: `一部またはすべての送信に失敗しました。詳細：${failureDetail || "不明"}` }, 502);
+          return json({ ok: true, sent, message: `${sent}人へのメール送信リクエストを受け付けました。` });
         }
 
         if (url.pathname === "/api/admin/user-deletion-code" && request.method === "POST") {

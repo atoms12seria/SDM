@@ -29,6 +29,7 @@ function showApp(){
   $("#rolePill").textContent = me.role === "admin" ? "管理者" : "利用者";
   $("#adminEnroll").classList.toggle("hidden", me.role !== "admin");
   $("#adminUsersPanel").classList.toggle("hidden", me.role !== "admin");
+  $("#adminEmailPanel").classList.toggle("hidden", me.role !== "admin");
   $("#deleteChatAll").classList.toggle("hidden", me.role !== "admin");
   $("#requestFormPanel").classList.toggle("hidden", me.role === "admin");
   $("#listTitle").textContent = me.role === "admin" ? "すべての依頼" : "自分の依頼";
@@ -103,6 +104,20 @@ async function loadAdminUsers() {
   try {
     const result = await api("/api/admin/users");
     const list = $("#adminUsersList"); list.replaceChildren();
+    const targetSelect = $("#emailTarget");
+    targetSelect.replaceChildren();
+    const allOption = document.createElement("option");
+    allOption.value = "all";
+    allOption.textContent = `全ての確認済みユーザー（一斉送信）`;
+    targetSelect.append(allOption);
+    for (const user of result.users) {
+      if (user.email_verified_at) {
+        const option = document.createElement("option");
+        option.value = user.id;
+        option.textContent = `${user.display_name}（${user.email}）`;
+        targetSelect.append(option);
+      }
+    }
     if (!result.users.length) { const p=document.createElement("p"); p.className="muted"; p.textContent="一般ユーザーはいません。"; list.append(p); return; }
     for (const user of result.users) {
       const row=document.createElement("div"); row.className="admin-user-row";
@@ -133,6 +148,28 @@ async function deleteUserWithEmailCode(user, mode) {
   } catch (err) { notice(err.message,true); }
 }
 $("#refreshUsersBtn").addEventListener("click", loadAdminUsers);
+$("#adminEmailForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  if (me?.role !== "admin") return;
+  const form = e.currentTarget;
+  const data = Object.fromEntries(new FormData(form));
+  const targetLabel = data.targetUserId === "all"
+    ? "すべての確認済み一般ユーザー"
+    : $("#emailTarget").selectedOptions[0]?.textContent || "選択したユーザー";
+  if (!confirm(`${targetLabel}へメールを送信します。件名：「${data.subject}」\n送信後は取り消せません。続行しますか？`)) return;
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    const result = await api("/api/admin/emails/send", { method: "POST", body: JSON.stringify(data) });
+    notice(result.message || `送信成功：${result.sent}件`);
+    form.reset();
+    $("#emailTarget").value = "all";
+  } catch (err) {
+    notice(err.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
 $("#deleteChatAll").addEventListener("click", async () => {
   if (me?.role !== "admin" || !activeRequest) return;
   if (!confirm("この依頼のチャットメッセージをすべて削除します。この操作は取り消せません。続行しますか？")) return;
