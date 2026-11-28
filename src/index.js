@@ -104,6 +104,27 @@ async function requireAdmin(request, env, user) {
   return device;
 }
 
+async function sendAdminDeletionCodeEmail(env, email, code) {
+  if (!env.RESEND_API_KEY || !env.EMAIL_FROM) throw new Error("メール送信設定が未完了です。");
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { "Authorization": `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      from: env.EMAIL_FROM, to: [email], subject: "SDM 管理者操作の確認コード",
+      html: `<p>ユーザー削除操作の確認コードです。</p><p style="font-size:28px;font-weight:bold;letter-spacing:5px">${code}</p><p>有効期限は5分です。心当たりがない場合は、このメールを破棄してください。</p>`,
+      text: `SDMユーザー削除操作の確認コード: ${code} （有効期限5分）`
+    })
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(`確認コードのメール送信に失敗しました（HTTP ${response.status}）。`);
+}
+function generateEightDigitCode() {
+  const limit = Math.floor(0x100000000 / 100000000) * 100000000;
+  const a = new Uint32Array(1);
+  let n;
+  do { crypto.getRandomValues(a); n = a[0]; } while (n >= limit);
+  return String(n % 100000000).padStart(8, "0");
+}
 async function sendVerificationEmail(env, email, token) {
   if (!env.RESEND_API_KEY || !env.EMAIL_FROM || !env.APP_ORIGIN) {
     throw new Error("メール送信設定が未完了です。");
@@ -340,6 +361,115 @@ export default {
           await env.DB.prepare("UPDATE requests SET updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(requestId).run();
           await broadcast(env, requestId, { type: "message", message });
           return json({ ok: true, message }, 201);
+        }
+
+        if (url.pathname === "/api/admin/users" && request.method === "GET") {
+          const user = await requireUser(request, env);
+          await requireAdmin(request, env, user);
+          const rows = await env.DB.prepare(
+            "SELECT id,email,display_name,created_at,email_verified_at FROM users WHERE role='user' ORDER BY created_at DESC LIMIT 200"
+          ).all();
+          return json({ users: rows.results || [] });
+        }
+
+        if (url.pathname === "/api/admin/user-deletion-code" && request.method === "POST") {
+          const user = await requireUser(request, env);
+          await requireAdmin(request, env, user);
+          if (!user.email_verified_at) return json({ error: "管理者メールアドレスの確認が必要です。" }, 403);
+          const data = await body(request);
+          const targetId = String(data.targetUserId || "");
+          const mode = String(data.mode || "");
+          if (!["anonymize", "permanent"].includes(mode) || !targetId || targetId === user.id) return json({ error: "削除対象または削除方式が不正です。" }, 400);
+          const target = await env.DB.prepare("SELECT id,role FROM users WHERE id=?").bind(targetId).first();
+          if (!target || target.role !== "user") return json({ error: "対象の一般ユーザーが見つかりません。管理者アカウントは削除できません。" }, 404);
+          const sessionToken = getCookie(request, "sid") || "";
+          const sessionHash = await sha256(sessionToken);
+          const recent = await env.DB.prepare(
+            "SELECT created_at FROM admin_deletion_codes WHERE admin_id=? AND created_at>? ORDER BY created_at DESC LIMIT 1"
+          ).bind(user.id, now() - 60).first();
+          if (recent) return json({ error: "確認コードの再送信は60秒お待ちください。" }, 429);
+          const code = generateEightDigitCode();
+          const salt = randomToken(16);
+          const codeHash = await sha256(`${salt}:${code}`);
+          const codeId = id();
+          await env.DB.prepare(
+            "INSERT INTO admin_deletion_codes(id,admin_id,admin_session_hash,target_user_id,mode,code_salt,code_hash,attempts,expires_at) VALUES(?,?,?,?,?,?,?,0,?)"
+          ).bind(codeId, user.id, sessionHash, targetId, mode, salt, codeHash, now() + 300).run();
+          try { await sendAdminDeletionCodeEmail(env, user.email, code); }
+          catch (error) { await env.DB.prepare("DELETE FROM admin_deletion_codes WHERE id=?").bind(codeId).run(); throw error; }
+          return json({ ok: true, message: "管理者アカウントに登録されたメールアドレスへ確認コードを送信しました。" });
+        }
+
+        if (url.pathname.startsWith("/api/admin/users/") && url.pathname.endsWith("/delete") && request.method === "POST") {
+          const user = await requireUser(request, env);
+          await requireAdmin(request, env, user);
+          const targetId = url.pathname.split("/")[4] || "";
+          const data = await body(request);
+          const mode = String(data.mode || "");
+          const code = String(data.code || "");
+          if (!["anonymize", "permanent"].includes(mode) || !/^\d{8}$/.test(code)) return json({ error: "削除方式または8桁の確認コードが正しくありません。" }, 400);
+          if (!targetId || targetId === user.id) return json({ error: "自分自身は削除できません。" }, 400);
+          const target = await env.DB.prepare("SELECT id,role FROM users WHERE id=?").bind(targetId).first();
+          if (!target || target.role !== "user") return json({ error: "対象の一般ユーザーが見つかりません。" }, 404);
+          const sessionHash = await sha256(getCookie(request, "sid") || "");
+          const record = await env.DB.prepare(
+            "SELECT * FROM admin_deletion_codes WHERE admin_id=? AND admin_session_hash=? AND target_user_id=? AND mode=? AND consumed_at IS NULL ORDER BY created_at DESC LIMIT 1"
+          ).bind(user.id, sessionHash, targetId, mode).first();
+          if (!record || record.expires_at < now() || record.attempts >= 5) return json({ error: "確認コードが無効または期限切れです。再送信してください。" }, 400);
+          const submittedHash = await sha256(`${record.code_salt}:${code}`);
+          if (submittedHash !== record.code_hash) {
+            await env.DB.prepare("UPDATE admin_deletion_codes SET attempts=attempts+1, consumed_at=CASE WHEN attempts+1>=5 THEN ? ELSE consumed_at END WHERE id=? AND consumed_at IS NULL")
+              .bind(String(now()), record.id).run();
+            return json({ error: "確認コードが一致しません。最大5回まで入力できます。" }, 400);
+          }
+          const marker = `used:${id()}`;
+          const statements = [env.DB.prepare(
+            "UPDATE admin_deletion_codes SET consumed_at=? WHERE id=? AND consumed_at IS NULL AND expires_at>? AND attempts<5"
+          ).bind(marker, record.id, now())];
+          if (mode === "anonymize") {
+            statements.push(env.DB.prepare(
+              "UPDATE users SET email=?,display_name='削除済みユーザー',password_hash=?,email_verified_at=NULL WHERE id=? AND role='user' AND EXISTS(SELECT 1 FROM admin_deletion_codes WHERE id=? AND consumed_at=?)"
+            ).bind(`deleted+${targetId}@invalid.local`, `disabled$${randomToken(32)}`, targetId, record.id, marker));
+            statements.push(env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(targetId));
+            statements.push(env.DB.prepare("DELETE FROM devices WHERE user_id=?").bind(targetId));
+            statements.push(env.DB.prepare("DELETE FROM email_verifications WHERE user_id=?").bind(targetId));
+          } else {
+            statements.push(env.DB.prepare(
+              "DELETE FROM users WHERE id=? AND role='user' AND EXISTS(SELECT 1 FROM admin_deletion_codes WHERE id=? AND consumed_at=?)"
+            ).bind(targetId, record.id, marker));
+          }
+          statements.push(env.DB.prepare(
+            "INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)"
+          ).bind(id(), user.id, `user_${mode}`, targetId, mode === "anonymize" ? "アカウントを匿名化し、依頼・チャット履歴を保持" : "アカウントと関連する依頼・チャット履歴を完全削除"));
+          const results = await env.DB.batch(statements);
+          if (!results[1]?.meta?.changes) return json({ error: "削除処理を完了できませんでした。対象または確認コードの状態を確認してください。" }, 409);
+          return json({ ok: true, message: mode === "anonymize" ? "アカウントを匿名化しました。依頼・チャット履歴は保持されています。" : "アカウントと関連する依頼・チャット履歴を削除しました。" });
+        }
+
+        if (url.pathname.startsWith("/api/admin/requests/") && url.pathname.endsWith("/messages") && request.method === "DELETE") {
+          const user = await requireUser(request, env);
+          await requireAdmin(request, env, user);
+          const requestId = url.pathname.split("/")[4] || "";
+          const exists = await env.DB.prepare("SELECT id FROM requests WHERE id=?").bind(requestId).first();
+          if (!exists) return json({ error: "依頼が見つかりません。" }, 404);
+          await env.DB.prepare("DELETE FROM messages WHERE request_id=?").bind(requestId).run();
+          await env.DB.prepare("INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)")
+            .bind(id(), user.id, "chat_clear", requestId, "依頼チャットの全メッセージを削除").run();
+          await broadcast(env, requestId, { type: "chat-cleared", requestId });
+          return json({ ok: true });
+        }
+
+        if (url.pathname.startsWith("/api/admin/messages/") && request.method === "DELETE") {
+          const user = await requireUser(request, env);
+          await requireAdmin(request, env, user);
+          const messageId = url.pathname.split("/")[4] || "";
+          const message = await env.DB.prepare("SELECT id,request_id FROM messages WHERE id=?").bind(messageId).first();
+          if (!message) return json({ error: "メッセージが見つかりません。" }, 404);
+          await env.DB.prepare("DELETE FROM messages WHERE id=?").bind(messageId).run();
+          await env.DB.prepare("INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)")
+            .bind(id(), user.id, "message_delete", messageId, `依頼 ${message.request_id} の個別メッセージを削除`).run();
+          await broadcast(env, message.request_id, { type: "message-deleted", requestId: message.request_id, messageId });
+          return json({ ok: true });
         }
 
         if (url.pathname === "/api/admin/status" && request.method === "PATCH") {

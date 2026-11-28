@@ -4,3 +4,14 @@
 
 #chatConnectionStatus{margin:3px 0 0;font-size:11px;color:#758197}
 .send-form button:disabled{opacity:.6;cursor:wait}
+
+/* 管理者専用の管理操作 */
+.admin-user-row,.admin-message-actions,.chat-admin-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.admin-user-row{justify-content:space-between;padding:12px;border:1px solid var(--line,#e5e7eb);border-radius:12px;margin:8px 0}
+.admin-user-meta{display:flex;flex-direction:column;gap:4px;min-width:0}
+.admin-user-meta small{overflow-wrap:anywhere;color:var(--muted,#667085)}
+.danger{background:#fff1f0;color:#b42318;border:1px solid #fecdca;border-radius:9px;padding:8px 12px;cursor:pointer}
+.danger:hover{background:#fee4e2}
+.message{position:relative}
+.admin-message-actions{justify-content:flex-end;margin-top:6px}
+.admin-message-actions button{font-size:12px;padding:4px 8px}

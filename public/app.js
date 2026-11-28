@@ -28,9 +28,12 @@ function showApp(){
   $("#welcomeTitle").textContent = `${me.name} さん`;
   $("#rolePill").textContent = me.role === "admin" ? "管理者" : "利用者";
   $("#adminEnroll").classList.toggle("hidden", me.role !== "admin");
+  $("#adminUsersPanel").classList.toggle("hidden", me.role !== "admin");
+  $("#deleteChatAll").classList.toggle("hidden", me.role !== "admin");
   $("#requestFormPanel").classList.toggle("hidden", me.role === "admin");
   $("#listTitle").textContent = me.role === "admin" ? "すべての依頼" : "自分の依頼";
   loadRequests();
+  if (me.role === "admin") loadAdminUsers();
 }
 document.querySelectorAll(".tab").forEach(btn => btn.addEventListener("click", () => {
   document.querySelectorAll(".tab").forEach(x => x.classList.toggle("active", x === btn));
@@ -71,7 +74,7 @@ $("#logoutBtn").addEventListener("click", async () => {
 $("#deviceForm").addEventListener("submit", async e => {
   e.preventDefault();
   const f = new FormData(e.currentTarget);
-  try { const r = await api("/api/device/register",{method:"POST",body:JSON.stringify({deviceId:deviceId(),...Object.fromEntries(f)})}); notice(r.message); }
+  try { const r = await api("/api/device/register",{method:"POST",body:JSON.stringify({deviceId:deviceId(),...Object.fromEntries(f)})}); notice(r.message); await loadRequests(); await loadAdminUsers(); }
   catch(err){ notice(err.message,true); }
 });
 
@@ -93,6 +96,50 @@ $("#requestForm").addEventListener("submit", async e => {
   } catch(err) {
     notice(err.message, true);
   }
+});
+
+async function loadAdminUsers() {
+  if (me?.role !== "admin") return;
+  try {
+    const result = await api("/api/admin/users");
+    const list = $("#adminUsersList"); list.replaceChildren();
+    if (!result.users.length) { const p=document.createElement("p"); p.className="muted"; p.textContent="一般ユーザーはいません。"; list.append(p); return; }
+    for (const user of result.users) {
+      const row=document.createElement("div"); row.className="admin-user-row";
+      const meta=document.createElement("div"); meta.className="admin-user-meta";
+      const name=document.createElement("strong"); name.textContent=user.display_name;
+      const email=document.createElement("small"); email.textContent=user.email;
+      const created=document.createElement("small"); created.textContent=`登録：${user.created_at || "不明"}`;
+      meta.append(name,email,created);
+      const actions=document.createElement("div"); actions.className="admin-user-actions";
+      const anonymize=document.createElement("button"); anonymize.className="danger"; anonymize.textContent="匿名化";
+      anonymize.addEventListener("click",()=>deleteUserWithEmailCode(user,"anonymize"));
+      const permanent=document.createElement("button"); permanent.className="danger"; permanent.textContent="完全削除";
+      permanent.addEventListener("click",()=>deleteUserWithEmailCode(user,"permanent"));
+      actions.append(anonymize,permanent); row.append(meta,actions); list.append(row);
+    }
+  } catch (err) { notice(err.message,true); }
+}
+async function deleteUserWithEmailCode(user, mode) {
+  const label = mode === "anonymize" ? "匿名化（履歴を保持）" : "完全削除（依頼・チャット履歴も削除）";
+  if (!confirm(`${user.display_name}（${user.email}）を「${label}」します。確認コードをメール送信しますか？`)) return;
+  try {
+    const issued = await api("/api/admin/user-deletion-code", { method:"POST", body:JSON.stringify({targetUserId:user.id,mode}) });
+    notice(issued.message);
+    const code = prompt("管理者メールに届いた8桁の確認コードを入力してください（有効期限5分）。");
+    if (code === null) return;
+    const result = await api(`/api/admin/users/${encodeURIComponent(user.id)}/delete`, { method:"POST", body:JSON.stringify({mode,code:code.trim()}) });
+    notice(result.message); await loadAdminUsers(); await loadRequests();
+  } catch (err) { notice(err.message,true); }
+}
+$("#refreshUsersBtn").addEventListener("click", loadAdminUsers);
+$("#deleteChatAll").addEventListener("click", async () => {
+  if (me?.role !== "admin" || !activeRequest) return;
+  if (!confirm("この依頼のチャットメッセージをすべて削除します。この操作は取り消せません。続行しますか？")) return;
+  try {
+    await api(`/api/admin/requests/${encodeURIComponent(activeRequest)}/messages`, { method:"DELETE" });
+    $("#chatMessages").replaceChildren(); seenMessageIds.clear(); notice("この依頼のチャットを全削除しました。");
+  } catch (err) { notice(err.message,true); }
 });
 
 $("#refreshBtn").addEventListener("click", loadRequests);
@@ -159,12 +206,23 @@ function addMessage(m) {
   seenMessageIds.add(m.id);
   const box = $("#chatMessages"), el = document.createElement("div");
   el.className = "message" + (m.sender_id === me.id ? " mine" : "");
+  el.dataset.messageId = m.id;
   const who = document.createElement("small");
   const date = m.created_at?.includes("T") ? new Date(m.created_at) : new Date(String(m.created_at || "").replace(" ", "T") + "Z");
   who.textContent = `${m.sender_name || "ユーザー"} · ${Number.isNaN(date.getTime()) ? "" : date.toLocaleString("ja-JP")}`;
   const text = document.createElement("div");
   text.textContent = m.body || "";
   el.append(who, text);
+  if (me?.role === "admin") {
+    const actions=document.createElement("div"); actions.className="admin-message-actions";
+    const remove=document.createElement("button"); remove.className="danger"; remove.textContent="このメッセージを削除";
+    remove.addEventListener("click",async()=>{
+      if (!confirm("このメッセージを削除します。よろしいですか？")) return;
+      try { await api(`/api/admin/messages/${encodeURIComponent(m.id)}`,{method:"DELETE"}); el.remove(); seenMessageIds.delete(m.id); notice("メッセージを削除しました。"); }
+      catch(err){ notice(err.message,true); }
+    });
+    actions.append(remove); el.append(actions);
+  }
   box.append(el);
   box.scrollTop = box.scrollHeight;
 }
@@ -208,6 +266,13 @@ async function connectChatSocket(requestId) {
       try {
         const data = JSON.parse(event.data);
         if (data.type === "message" && data.message) addMessage(data.message);
+        if (data.type === "message-deleted" && data.requestId === activeRequest) {
+          document.querySelector(`[data-message-id="${CSS.escape(data.messageId)}"]`)?.remove();
+          seenMessageIds.delete(data.messageId);
+        }
+        if (data.type === "chat-cleared" && data.requestId === activeRequest) {
+          $("#chatMessages").replaceChildren(); seenMessageIds.clear();
+        }
       } catch (err) {
         console.warn("チャットメッセージの解析に失敗しました。", err);
       }
