@@ -387,27 +387,40 @@ export default {
           const data = await body(request);
           const subject = String(data.subject || "").trim();
           const content = String(data.content || "").trim();
-          const targetUserId = String(data.targetUserId || "");
+          const targetMode = String(data.targetMode || (data.targetUserId === "all" ? "all" : "selected"));
+          const requestedIds = Array.isArray(data.targetUserIds)
+            ? [...new Set(data.targetUserIds.map(value => String(value || "")).filter(Boolean))]
+            : (data.targetUserId && data.targetUserId !== "all" ? [String(data.targetUserId)] : []);
+
           if (!subject || subject.length > 120) return json({ error: "件名は1〜120文字で入力してください。" }, 400);
           if (!content || content.length > 10000) return json({ error: "本文は1〜10,000文字で入力してください。" }, 400);
-          if (targetUserId !== "all" && !targetUserId) return json({ error: "送信先を選択してください。" }, 400);
+          if (!["all", "selected"].includes(targetMode)) return json({ error: "送信方法が不正です。" }, 400);
+          if (targetMode === "selected" && (!requestedIds.length || requestedIds.length > 1000)) {
+            return json({ error: "送信するユーザーを1〜1,000人選択してください。" }, 400);
+          }
 
-          let recipients;
-          if (targetUserId === "all") {
+          let recipients = [];
+          if (targetMode === "all") {
             const rows = await env.DB.prepare(
               "SELECT id,email FROM users WHERE role='user' AND email_verified_at IS NOT NULL ORDER BY created_at ASC LIMIT 1001"
             ).all();
             recipients = rows.results || [];
           } else {
-            const target = await env.DB.prepare(
-              "SELECT id,email FROM users WHERE id=? AND role='user' AND email_verified_at IS NOT NULL"
-            ).bind(targetUserId).first();
-            recipients = target ? [target] : [];
+            // クライアントから届いたIDをそのまま信用せず、送信直前にD1で確認する。
+            const rows = await env.DB.prepare(
+              "SELECT id,email FROM users WHERE role='user' AND email_verified_at IS NOT NULL ORDER BY created_at DESC LIMIT 1000"
+            ).all();
+            const byId = new Map((rows.results || []).map(row => [row.id, row]));
+            if (requestedIds.some(userId => !byId.has(userId))) {
+              return json({ error: "選択したユーザーの中に、送信対象外またはメール未確認のユーザーが含まれています。ユーザー一覧を更新してください。" }, 400);
+            }
+            recipients = requestedIds.map(userId => byId.get(userId));
           }
+
           if (!recipients.length) return json({ error: "送信可能な確認済みユーザーが見つかりません。" }, 404);
           if (recipients.length > 1000) return json({ error: "一度に送信できるのは最大1,000人です。対象を分けて送信してください。" }, 400);
           const recentSend = await env.DB.prepare(
-            "SELECT id FROM admin_audit_logs WHERE admin_id=? AND action IN ('email_broadcast','email_individual') AND created_at>datetime('now','-10 seconds') LIMIT 1"
+            "SELECT id FROM admin_audit_logs WHERE admin_id=? AND action IN ('email_broadcast','email_individual','email_selected') AND created_at>datetime('now','-10 seconds') LIMIT 1"
           ).bind(admin.id).first();
           if (recentSend) return json({ error: "連続送信を防ぐため、少し待ってから再送信してください。" }, 429);
 
@@ -449,11 +462,14 @@ export default {
             }
           }
           if (failureDetail) failed = recipients.length - sent;
+
+          const action = targetMode === "all" ? "email_broadcast" : (recipients.length === 1 ? "email_individual" : "email_selected");
+          const targetId = targetMode === "all" ? "all_verified_users" : (recipients.length === 1 ? recipients[0].id : "selected_users");
           await env.DB.prepare(
             "INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)"
-          ).bind(id(), admin.id, targetUserId === "all" ? "email_broadcast" : "email_individual",
-            targetUserId === "all" ? "all_verified_users" : targetUserId,
-            JSON.stringify({ subject, requested: recipients.length, sent, failed, failure: failureDetail || null })).run();
+          ).bind(id(), admin.id, action, targetId,
+            JSON.stringify({ subject, requested: recipients.length, sent, failed, recipientUserIds: targetMode === "selected" ? recipients.map(row => row.id) : undefined, failure: failureDetail || null })).run();
+
           if (failed) return json({ ok: false, sent, failed, error: `一部またはすべての送信に失敗しました。詳細：${failureDetail || "不明"}` }, 502);
           return json({ ok: true, sent, message: `${sent}人へのメール送信リクエストを受け付けました。` });
         }

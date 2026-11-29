@@ -64,17 +64,30 @@
 
       <section id="adminEmailPanel" class="panel hidden">
         <h2>ユーザーへのメール送信</h2>
-        <p class="muted">確認済みメールアドレスを持つ一般ユーザーへ、一斉または個別に送信できます。</p>
-        <p class="hint">サービス運営上のお知らせ用です。広告・宣伝メールには受信同意と配信停止機能が別途必要です。一度に最大1,000人まで送信できます。</p>
+        <p class="muted">管理者専用。確認済みメールアドレスを持つ一般ユーザーへ、全員または選択した複数人に送信できます。</p>
+        <p class="hint">送信元は設定済みの EMAIL_FROM を使用します。サービス運営上のお知らせ用です。広告・宣伝メールには受信同意と配信停止機能が別途必要です。一度に最大1,000人まで送信できます。</p>
         <form id="adminEmailForm" class="form">
-          <label>送信先
-            <select name="targetUserId" id="emailTarget" required>
-              <option value="all">全ての確認済みユーザー（一斉送信）</option>
+          <label>送信対象
+            <select name="targetMode" id="emailTargetMode" required>
+              <option value="all">全員に送信</option>
+              <option value="selected">選択したユーザーに送信（個別・複数）</option>
             </select>
           </label>
+          <div id="emailRecipientPicker" class="email-recipient-picker hidden">
+            <div class="email-recipient-toolbar">
+              <strong>送信先を選択</strong>
+              <span id="emailRecipientTotal" class="muted">送信可能：0人</span>
+              <span id="emailRecipientCount" class="pill">0人選択中</span>
+            </div>
+            <div class="email-recipient-actions">
+              <button id="emailSelectAll" class="ghost" type="button">全員選択</button>
+              <button id="emailClearSelection" class="ghost" type="button">選択解除</button>
+            </div>
+            <div id="emailRecipientList" class="email-recipient-list"><p class="muted">ユーザーを読み込み中...</p></div>
+          </div>
           <label>件名<input name="subject" maxlength="120" required placeholder="例：SDMメンテナンスのお知らせ"></label>
           <label>本文<textarea name="content" rows="7" maxlength="10000" required placeholder="メール本文を入力してください。"></textarea></label>
-          <p class="hint">送信前に内容と送信先を確認してください。送信後の取り消しはできません。</p>
+          <p class="hint">送信前に対象人数・宛先・件名を確認してください。送信後の取り消しはできません。</p>
           <button class="primary" type="submit">メールを送信する</button>
         </form>
       </section>

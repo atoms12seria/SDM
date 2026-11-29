@@ -104,21 +104,14 @@ async function loadAdminUsers() {
   try {
     const result = await api("/api/admin/users");
     const list = $("#adminUsersList"); list.replaceChildren();
-    const targetSelect = $("#emailTarget");
-    targetSelect.replaceChildren();
-    const allOption = document.createElement("option");
-    allOption.value = "all";
-    allOption.textContent = `全ての確認済みユーザー（一斉送信）`;
-    targetSelect.append(allOption);
-    for (const user of result.users) {
-      if (user.email_verified_at) {
-        const option = document.createElement("option");
-        option.value = user.id;
-        option.textContent = `${user.display_name}（${user.email}）`;
-        targetSelect.append(option);
-      }
+    const recipientList = $("#emailRecipientList");
+    recipientList.replaceChildren();
+    const verifiedUsers = result.users.filter(user => user.email_verified_at);
+    $("#emailRecipientTotal").textContent = `送信可能：${verifiedUsers.length}人`;
+
+    if (!result.users.length) {
+      const p=document.createElement("p"); p.className="muted"; p.textContent="一般ユーザーはいません。"; list.append(p);
     }
-    if (!result.users.length) { const p=document.createElement("p"); p.className="muted"; p.textContent="一般ユーザーはいません。"; list.append(p); return; }
     for (const user of result.users) {
       const row=document.createElement("div"); row.className="admin-user-row";
       const meta=document.createElement("div"); meta.className="admin-user-meta";
@@ -133,8 +126,39 @@ async function loadAdminUsers() {
       permanent.addEventListener("click",()=>deleteUserWithEmailCode(user,"permanent"));
       actions.append(anonymize,permanent); row.append(meta,actions); list.append(row);
     }
+
+    if (!verifiedUsers.length) {
+      const empty=document.createElement("p"); empty.className="muted"; empty.textContent="メールアドレス確認済みのユーザーはいません。"; recipientList.append(empty);
+    }
+    for (const user of verifiedUsers) {
+      const label=document.createElement("label"); label.className="email-recipient-option";
+      const checkbox=document.createElement("input"); checkbox.type="checkbox"; checkbox.value=user.id; checkbox.className="email-recipient-checkbox";
+      checkbox.addEventListener("change", updateEmailRecipientCount);
+      const text=document.createElement("span");
+      const strong=document.createElement("strong"); strong.textContent=user.display_name;
+      const small=document.createElement("small"); small.textContent=user.email;
+      text.append(strong,small); label.append(checkbox,text); recipientList.append(label);
+    }
+    updateEmailRecipientCount();
   } catch (err) { notice(err.message,true); }
 }
+function updateEmailRecipientCount() {
+  const count = document.querySelectorAll(".email-recipient-checkbox:checked").length;
+  const output = $("#emailRecipientCount");
+  if (output) output.textContent = `${count}人選択中`;
+  const mode = $("#emailTargetMode")?.value || "all";
+  const panel = $("#emailRecipientPicker");
+  if (panel) panel.classList.toggle("hidden", mode !== "selected");
+}
+$("#emailTargetMode")?.addEventListener("change", updateEmailRecipientCount);
+$("#emailSelectAll")?.addEventListener("click", () => {
+  document.querySelectorAll(".email-recipient-checkbox").forEach(input => { input.checked = true; });
+  updateEmailRecipientCount();
+});
+$("#emailClearSelection")?.addEventListener("click", () => {
+  document.querySelectorAll(".email-recipient-checkbox").forEach(input => { input.checked = false; });
+  updateEmailRecipientCount();
+});
 async function deleteUserWithEmailCode(user, mode) {
   const label = mode === "anonymize" ? "匿名化（履歴を保持）" : "完全削除（依頼・チャット履歴も削除）";
   if (!confirm(`${user.display_name}（${user.email}）を「${label}」します。確認コードをメール送信しますか？`)) return;
@@ -152,24 +176,49 @@ $("#adminEmailForm").addEventListener("submit", async e => {
   e.preventDefault();
   if (me?.role !== "admin") return;
   const form = e.currentTarget;
-  const data = Object.fromEntries(new FormData(form));
-  const targetLabel = data.targetUserId === "all"
+  const formData = new FormData(form);
+  const targetMode = String(formData.get("targetMode") || "all");
+  const targetUserIds = [...document.querySelectorAll(".email-recipient-checkbox:checked")].map(input => input.value);
+  if (targetMode === "selected" && !targetUserIds.length) {
+    notice("送信するユーザーを1人以上選択してください。", true);
+    return;
+  }
+  if (targetUserIds.length > 1000) {
+    notice("一度に選択できるのは最大1,000人です。", true);
+    return;
+  }
+  const selectedLabels = [...document.querySelectorAll(".email-recipient-checkbox:checked")].map(input => {
+    const label = input.closest("label");
+    return label?.querySelector("strong")?.textContent || "ユーザー";
+  });
+  const targetLabel = targetMode === "all"
     ? "すべての確認済み一般ユーザー"
-    : $("#emailTarget").selectedOptions[0]?.textContent || "選択したユーザー";
-  if (!confirm(`${targetLabel}へメールを送信します。件名：「${data.subject}」\n送信後は取り消せません。続行しますか？`)) return;
+    : `${targetUserIds.length}人（${selectedLabels.slice(0, 8).join("、")}${selectedLabels.length > 8 ? " ほか" : ""}）`;
+  const subject = String(formData.get("subject") || "").trim();
+  const content = String(formData.get("content") || "").trim();
+  if (!subject || !content) {
+    notice("件名と本文を入力してください。", true);
+    return;
+  }
+  if (!confirm(`${targetLabel}へメールを送信します。\n件名：「${subject}」\n送信後は取り消せません。続行しますか？`)) return;
   const button = form.querySelector("button[type=submit]");
   button.disabled = true;
   try {
-    const result = await api("/api/admin/emails/send", { method: "POST", body: JSON.stringify(data) });
+    const result = await api("/api/admin/emails/send", {
+      method: "POST",
+      body: JSON.stringify({ targetMode, targetUserIds, subject, content })
+    });
     notice(result.message || `送信成功：${result.sent}件`);
     form.reset();
-    $("#emailTarget").value = "all";
+    document.querySelectorAll(".email-recipient-checkbox").forEach(input => { input.checked = false; });
+    updateEmailRecipientCount();
   } catch (err) {
     notice(err.message, true);
   } finally {
     button.disabled = false;
   }
 });
+
 $("#deleteChatAll").addEventListener("click", async () => {
   if (me?.role !== "admin" || !activeRequest) return;
   if (!confirm("この依頼のチャットメッセージをすべて削除します。この操作は取り消せません。続行しますか？")) return;
