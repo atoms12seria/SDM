@@ -35,6 +35,17 @@
           <label>お名前<input name="name" maxlength="40" required></label>
           <label>メールアドレス<input name="email" type="email" autocomplete="email" required></label>
           <label>パスワード（12文字以上）<input name="password" type="password" minlength="12" autocomplete="new-password" required></label>
+          <div class="consent-group">
+            <label class="consent-check">
+              <input id="acceptTerms" type="checkbox" required>
+              <span><a href="https://atoms12seria.github.io/atoms-seria/sdm.html" target="_blank" rel="noopener noreferrer">利用規約</a>を確認し、同意します。</span>
+            </label>
+            <label class="consent-check">
+              <input id="acceptPrivacy" type="checkbox" required>
+              <span><a href="https://atoms12seria.github.io/atoms-seria/privacy.html" target="_blank" rel="noopener noreferrer">プライバシーポリシー</a>を確認し、同意します。</span>
+            </label>
+            <p class="hint">登録するには、両方への同意が必要です。リンクは別タブで開きます。</p>
+          </div>
           <button class="primary">登録して確認メールを受け取る</button>
           <p class="hint">登録後、メール内の確認リンクを開くとログインできます。</p>
         </form>

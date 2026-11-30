@@ -231,6 +231,12 @@ export default {
       try {
         if (url.pathname === "/api/auth/register" && request.method === "POST") {
           const data = await body(request);
+
+          // 同意の有無はクライアント表示だけに頼らず、サーバー側で必ず検証する。
+          if (data.acceptTerms !== true || data.acceptPrivacy !== true) {
+            return json({ error: "利用規約とプライバシーポリシーの両方への同意が必要です。" }, 400);
+          }
+
           const email = String(data.email || "").trim().toLowerCase();
           const name = String(data.name || "").trim().slice(0, 40);
           const password = String(data.password || "");
@@ -239,17 +245,35 @@ export default {
           }
           const exists = await env.DB.prepare("SELECT id FROM users WHERE email=?").bind(email).first();
           if (exists) return json({ error: "このメールアドレスは登録済みです。" }, 409);
+
           const userId = id();
           const hash = await passwordHash(password);
           const role = email === String(env.ADMIN_EMAIL || "").toLowerCase() ? "admin" : "user";
-          await env.DB.prepare(
-            "INSERT INTO users(id,email,display_name,password_hash,role) VALUES(?,?,?,?,?)"
-          ).bind(userId, email, name, hash, role).run();
           const token = randomToken();
-          await env.DB.prepare("INSERT INTO email_verifications(token_hash,user_id,expires_at) VALUES(?,?,?)")
-            .bind(await sha256(token), userId, now() + 1800).run();
-          try { await sendVerificationEmail(env, email, token); }
-          catch (e) {
+
+          // 文書の版・URLはブラウザから受け取らず、サーバー側で固定する。
+          const termsVersion = "2026-11-30";
+          const privacyVersion = "2026-11-29";
+          const termsUrl = "https://atoms12seria.github.io/atoms-seria/sdm.html";
+          const privacyUrl = "https://atoms12seria.github.io/atoms-seria/privacy.html";
+
+          // アカウント、同意記録、メール確認トークンをまとめて登録する。
+          await env.DB.batch([
+            env.DB.prepare(
+              "INSERT INTO users(id,email,display_name,password_hash,role) VALUES(?,?,?,?,?)"
+            ).bind(userId, email, name, hash, role),
+            env.DB.prepare(
+              "INSERT INTO user_consents(user_id,terms_version,privacy_version,terms_url,privacy_url) VALUES(?,?,?,?,?)"
+            ).bind(userId, termsVersion, privacyVersion, termsUrl, privacyUrl),
+            env.DB.prepare(
+              "INSERT INTO email_verifications(token_hash,user_id,expires_at) VALUES(?,?,?)"
+            ).bind(await sha256(token), userId, now() + 1800)
+          ]);
+
+          try {
+            await sendVerificationEmail(env, email, token);
+          } catch (e) {
+            // メール送信に失敗した場合は登録一式を取り消す（関連データはFKで連動削除）。
             await env.DB.prepare("DELETE FROM users WHERE id=?").bind(userId).run();
             throw e;
           }

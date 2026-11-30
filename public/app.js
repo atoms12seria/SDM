@@ -53,12 +53,24 @@ $("#registerForm").addEventListener("submit", async e => {
   clearNotice();
 
   const form = e.currentTarget;
+  const acceptTerms = $("#acceptTerms").checked;
+  const acceptPrivacy = $("#acceptPrivacy").checked;
+
+  if (!acceptTerms || !acceptPrivacy) {
+    notice("利用規約とプライバシーポリシーの両方に同意してください。", true);
+    return;
+  }
 
   try {
     const f = new FormData(form);
+    const payload = Object.fromEntries(f);
+    // チェック状態は送信するが、最終判定と記録は必ずWorker側で行う。
+    payload.acceptTerms = acceptTerms;
+    payload.acceptPrivacy = acceptPrivacy;
+
     const r = await api("/api/auth/register", {
       method: "POST",
-      body: JSON.stringify(Object.fromEntries(f))
+      body: JSON.stringify(payload)
     });
 
     notice(r.message);

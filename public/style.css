@@ -27,3 +27,12 @@
 .email-recipient-option small{font-weight:400;color:#758197;overflow-wrap:anywhere}
 .email-recipient-option strong{overflow-wrap:anywhere}
 .email-recipient-option:has(input:checked){background:#f2f6ff;border-color:#b9c9e8}
+
+
+/* 登録時の利用規約・プライバシーポリシー同意 */
+.consent-group{display:grid;gap:10px;padding:12px 14px;border:1px solid #e6eaf1;border-radius:12px;background:#fbfcfe}
+.form label.consent-check{display:flex;grid-template-columns:none;align-items:flex-start;gap:10px;font-size:13px;font-weight:500;line-height:1.6}
+.consent-check input[type="checkbox"]{width:18px;height:18px;flex:0 0 18px;margin:2px 0 0;padding:0;accent-color:#315eb5}
+.consent-check span{min-width:0}
+.consent-check a{color:#315eb5;text-decoration:underline}
+.consent-group .hint{margin:0;color:#758197}
