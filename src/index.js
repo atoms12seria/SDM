@@ -322,6 +322,45 @@ export default {
           return json({ user: { id: user.id, email: user.email, name: user.display_name, role: user.role } });
         }
 
+        if (url.pathname === "/api/account/name" && request.method === "POST") {
+          const user = await requireUser(request, env);
+          const data = await body(request);
+          const name = String(data.name || "").trim();
+          if (!name || name.length > 40) {
+            return json({ error: "名前は1〜40文字で入力してください。" }, 400);
+          }
+          await env.DB.prepare("UPDATE users SET display_name=? WHERE id=?")
+            .bind(name, user.id).run();
+          return json({ ok: true, name, message: "表示名を変更しました。" });
+        }
+
+        if (url.pathname === "/api/account/password" && request.method === "POST") {
+          const user = await requireUser(request, env);
+          const data = await body(request);
+          const currentPassword = String(data.currentPassword || "");
+          const newPassword = String(data.newPassword || "");
+          if (!currentPassword || !(await verifyPassword(currentPassword, (await env.DB.prepare(
+            "SELECT password_hash FROM users WHERE id=?"
+          ).bind(user.id).first())?.password_hash || ""))) {
+            return json({ error: "現在のパスワードが正しくありません。" }, 401);
+          }
+          if (newPassword.length < 12 || newPassword.length > 128) {
+            return json({ error: "新しいパスワードは12〜128文字で入力してください。" }, 400);
+          }
+          if (newPassword === currentPassword) {
+            return json({ error: "新しいパスワードには現在と異なるものを設定してください。" }, 400);
+          }
+          const newHash = await passwordHash(newPassword);
+          await env.DB.batch([
+            env.DB.prepare("UPDATE users SET password_hash=? WHERE id=?").bind(newHash, user.id),
+            // パスワード変更後は全端末の既存セッションを無効化する。
+            env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(user.id)
+          ]);
+          return new Response(JSON.stringify({ ok: true, message: "パスワードを変更しました。安全のためログアウトしました。" }), {
+            headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "set-cookie": clearCookie }
+          });
+        }
+
         if (url.pathname === "/api/device/register" && request.method === "POST") {
           const user = await requireUser(request, env);
           if (user.role !== "admin") return json({ error: "管理者専用です。" }, 403);

@@ -26,6 +26,7 @@ function showAuth(){ $("#authView").classList.remove("hidden"); $("#appView").cl
 function showApp(){
   $("#authView").classList.add("hidden"); $("#appView").classList.remove("hidden"); $("#logoutBtn").classList.remove("hidden");
   $("#welcomeTitle").textContent = `${me.name} さん`;
+  $("#accountDisplayName").value = me.name || "";
   $("#rolePill").textContent = me.role === "admin" ? "管理者" : "利用者";
   $("#adminEnroll").classList.toggle("hidden", me.role !== "admin");
   $("#adminUsersPanel").classList.toggle("hidden", me.role !== "admin");
@@ -83,6 +84,64 @@ $("#registerForm").addEventListener("submit", async e => {
 $("#logoutBtn").addEventListener("click", async () => {
   try { await api("/api/auth/logout",{method:"POST",body:"{}"}); } catch {}
   closeSocket(); me=null; showAuth(); notice("ログアウトしました。");
+});
+
+$("#nameChangeForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const form = e.currentTarget;
+  const name = String(new FormData(form).get("name") || "").trim();
+  if (!name || name.length > 40) {
+    notice("名前は1〜40文字で入力してください。", true);
+    return;
+  }
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    const result = await api("/api/account/name", {
+      method: "POST",
+      body: JSON.stringify({ name })
+    });
+    me.name = result.name;
+    $("#welcomeTitle").textContent = `${me.name} さん`;
+    $("#accountDisplayName").value = me.name;
+    notice(result.message);
+  } catch (err) {
+    notice(err.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#passwordChangeForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const form = e.currentTarget;
+  const values = Object.fromEntries(new FormData(form));
+  if (values.newPassword !== values.confirmPassword) {
+    notice("新しいパスワードと確認用の入力が一致しません。", true);
+    return;
+  }
+  if (values.newPassword.length < 12 || values.newPassword.length > 128) {
+    notice("新しいパスワードは12〜128文字で入力してください。", true);
+    return;
+  }
+  if (!confirm("パスワードを変更しますか？変更後はすべての端末からログアウトされます。")) return;
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    const result = await api("/api/account/password", {
+      method: "POST",
+      body: JSON.stringify({ currentPassword: values.currentPassword, newPassword: values.newPassword })
+    });
+    closeSocket();
+    me = null;
+    form.reset();
+    showAuth();
+    notice(result.message);
+  } catch (err) {
+    notice(err.message, true);
+  } finally {
+    button.disabled = false;
+  }
 });
 $("#deviceForm").addEventListener("submit", async e => {
   e.preventDefault();

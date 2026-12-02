@@ -58,6 +58,23 @@
         <span id="rolePill" class="pill">利用者</span>
       </div>
 
+      <section id="accountSettingsPanel" class="panel">
+        <h2>アカウント設定</h2>
+        <p class="muted">登録した名前やパスワードを変更できます。</p>
+        <form id="nameChangeForm" class="form account-form">
+          <label>表示名<input id="accountDisplayName" name="name" maxlength="40" required></label>
+          <button class="primary" type="submit">名前を変更する</button>
+        </form>
+        <div class="account-divider"></div>
+        <form id="passwordChangeForm" class="form account-form">
+          <label>現在のパスワード<input name="currentPassword" type="password" autocomplete="current-password" required></label>
+          <label>新しいパスワード（12〜128文字）<input name="newPassword" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+          <label>新しいパスワード（確認）<input name="confirmPassword" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+          <p class="hint">変更すると、すべての端末からログアウトされます。新しいパスワードで再ログインしてください。</p>
+          <button class="primary" type="submit">パスワードを変更する</button>
+        </form>
+      </section>
+
       <section id="adminEnroll" class="panel hidden">
         <h2>管理者端末の登録</h2>
         <p class="muted">このブラウザを管理者端末として登録します。管理者用の登録コードが必要です。</p>
