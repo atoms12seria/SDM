@@ -31,11 +31,15 @@ function showApp(){
   $("#adminEnroll").classList.toggle("hidden", me.role !== "admin");
   $("#adminUsersPanel").classList.toggle("hidden", me.role !== "admin");
   $("#adminEmailPanel").classList.toggle("hidden", me.role !== "admin");
+  $("#adminShortLinksPanel").classList.toggle("hidden", me.role !== "admin");
   $("#deleteChatAll").classList.toggle("hidden", me.role !== "admin");
   $("#requestFormPanel").classList.toggle("hidden", me.role === "admin");
   $("#listTitle").textContent = me.role === "admin" ? "すべての依頼" : "自分の依頼";
   loadRequests();
-  if (me.role === "admin") loadAdminUsers();
+  if (me.role === "admin") {
+    loadAdminUsers();
+    loadShortLinks();
+  }
 }
 document.querySelectorAll(".tab").forEach(btn => btn.addEventListener("click", () => {
   document.querySelectorAll(".tab").forEach(x => x.classList.toggle("active", x === btn));
@@ -243,6 +247,107 @@ async function deleteUserWithEmailCode(user, mode) {
   } catch (err) { notice(err.message,true); }
 }
 $("#refreshUsersBtn").addEventListener("click", loadAdminUsers);
+
+async function loadShortLinks() {
+  if (me?.role !== "admin") return;
+  const list = $("#shortLinksList");
+  try {
+    const result = await api("/api/admin/short-links");
+    list.replaceChildren();
+    if (!result.shortLinks.length) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "短縮URLはまだありません。";
+      list.append(empty);
+      return;
+    }
+    for (const item of result.shortLinks) {
+      const row = document.createElement("div");
+      row.className = "short-link-row";
+      const meta = document.createElement("div");
+      meta.className = "short-link-meta";
+      const shortUrl = `${location.origin}/${item.short_id}`;
+      const link = document.createElement("a");
+      link.href = shortUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = shortUrl;
+      const target = document.createElement("small");
+      target.textContent = `転送先：${item.target_url}`;
+      const created = document.createElement("small");
+      created.textContent = `作成：${item.created_at || "不明"}`;
+      meta.append(link, target, created);
+      const actions = document.createElement("div");
+      actions.className = "short-link-actions";
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "ghost";
+      copy.textContent = "コピー";
+      copy.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(shortUrl);
+          notice("短縮URLをコピーしました。");
+        } catch {
+          notice("コピーできませんでした。URLを選択してコピーしてください。", true);
+        }
+      });
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "ghost";
+      edit.textContent = "転送先を編集";
+      edit.addEventListener("click", async () => {
+        const nextUrl = prompt("新しい転送先URLを入力してください。", item.target_url);
+        if (nextUrl === null) return;
+        try {
+          await api(`/api/admin/short-links/${encodeURIComponent(item.short_id)}`, {
+            method: "PATCH", body: JSON.stringify({ targetUrl: nextUrl.trim() })
+          });
+          notice("転送先URLを更新しました。");
+          await loadShortLinks();
+        } catch (err) { notice(err.message, true); }
+      });
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "danger";
+      remove.textContent = "削除";
+      remove.addEventListener("click", async () => {
+        if (!confirm(`${shortUrl} を削除しますか？この短縮URLは利用できなくなります。`)) return;
+        try {
+          await api(`/api/admin/short-links/${encodeURIComponent(item.short_id)}`, { method: "DELETE" });
+          notice("短縮URLを削除しました。");
+          await loadShortLinks();
+        } catch (err) { notice(err.message, true); }
+      });
+      actions.append(copy, edit, remove);
+      row.append(meta, actions);
+      list.append(row);
+    }
+  } catch (err) {
+    list.replaceChildren();
+    const error = document.createElement("p");
+    error.className = "muted";
+    error.textContent = `一覧を読み込めませんでした：${err.message}`;
+    list.append(error);
+  }
+}
+$("#refreshShortLinksBtn").addEventListener("click", loadShortLinks);
+$("#shortLinkForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (me?.role !== "admin") return;
+  const form = event.currentTarget;
+  const targetUrl = String(new FormData(form).get("targetUrl") || "").trim();
+  const submit = form.querySelector("button[type=submit]");
+  submit.disabled = true;
+  try {
+    const result = await api("/api/admin/short-links", {
+      method: "POST", body: JSON.stringify({ targetUrl })
+    });
+    form.reset();
+    notice(`短縮URLを作成しました：${result.shortUrl}`);
+    await loadShortLinks();
+  } catch (err) { notice(err.message, true); }
+  finally { submit.disabled = false; }
+});
 $("#adminEmailForm").addEventListener("submit", async e => {
   e.preventDefault();
   if (me?.role !== "admin") return;

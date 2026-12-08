@@ -4,6 +4,31 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), {
 });
 const now = () => Math.floor(Date.now() / 1000);
 const id = () => crypto.randomUUID();
+const SHORT_ID_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+function generateShortId(length = 6) {
+  let value = "";
+  const bytes = new Uint8Array(length * 2);
+  while (value.length < length) {
+    crypto.getRandomValues(bytes);
+    for (const byte of bytes) {
+      // 248以下だけを採用し、62文字への変換に偏りが出ないようにする。
+      if (byte >= 248) continue;
+      value += SHORT_ID_CHARS[byte % SHORT_ID_CHARS.length];
+      if (value.length === length) break;
+    }
+  }
+  return value;
+}
+function validateDestinationUrl(value) {
+  if (typeof value !== "string" || value.length > 2048) return null;
+  try {
+    const parsed = new URL(value);
+    if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
 const randomToken = (bytes = 32) => {
   const a = crypto.getRandomValues(new Uint8Array(bytes));
   return [...a].map(x => x.toString(16).padStart(2, "0")).join("");
@@ -224,6 +249,15 @@ export class ChatRoom {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    // 6文字の短縮IDへのアクセスは登録先へ転送する。
+    if (request.method === "GET" && /^\/[A-Za-z0-9]{6}$/.test(url.pathname)) {
+      const shortId = url.pathname.slice(1);
+      const record = await env.DB.prepare("SELECT target_url FROM short_links WHERE short_id=?").bind(shortId).first();
+      if (!record) return new Response("短縮URLが見つかりません。", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+      const destination = validateDestinationUrl(record.target_url);
+      if (!destination) return new Response("転送先URLが不正です。", { status: 500, headers: { "content-type": "text/plain; charset=utf-8" } });
+      return new Response(null, { status: 302, headers: { Location: destination, "Cache-Control": "no-store" } });
+    }
     if (url.pathname.startsWith("/api/")) {
       if (["POST","PUT","PATCH","DELETE"].includes(request.method) && !sameOrigin(request, env)) {
         return json({ error: "不正なリクエストです。" }, 403);
@@ -535,6 +569,75 @@ export default {
 
           if (failed) return json({ ok: false, sent, failed, error: `一部またはすべての送信に失敗しました。詳細：${failureDetail || "不明"}` }, 502);
           return json({ ok: true, sent, message: `${sent}人へのメール送信リクエストを受け付けました。` });
+        }
+
+        if (url.pathname === "/api/admin/short-links" && request.method === "GET") {
+          const admin = await requireUser(request, env);
+          await requireAdmin(request, env, admin);
+          const rows = await env.DB.prepare(
+            "SELECT short_id,target_url,created_at,updated_at FROM short_links ORDER BY created_at DESC LIMIT 1000"
+          ).all();
+          return json({ shortLinks: rows.results || [] });
+        }
+
+        if (url.pathname === "/api/admin/short-links" && request.method === "POST") {
+          const admin = await requireUser(request, env);
+          await requireAdmin(request, env, admin);
+          const data = await body(request);
+          const targetUrl = validateDestinationUrl(String(data.targetUrl || "").trim());
+          if (!targetUrl) return json({ error: "転送先には正しいHTTPまたはHTTPSのURLを入力してください（最大2,048文字）。" }, 400);
+
+          let shortId = "";
+          let created = false;
+          for (let attempt = 0; attempt < 8; attempt++) {
+            shortId = generateShortId(6);
+            try {
+              await env.DB.prepare(
+                "INSERT INTO short_links(short_id,target_url,created_by) VALUES(?,?,?)"
+              ).bind(shortId, targetUrl, admin.id).run();
+              created = true;
+              break;
+            } catch (error) {
+              const existing = await env.DB.prepare("SELECT short_id FROM short_links WHERE short_id=?").bind(shortId).first();
+              if (!existing) throw error;
+            }
+          }
+          if (!created) return json({ error: "短縮IDの生成に失敗しました。もう一度お試しください。" }, 503);
+          await env.DB.prepare(
+            "INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)"
+          ).bind(id(), admin.id, "short_link_create", shortId, JSON.stringify({ targetUrl })).run();
+          return json({ ok: true, shortId, targetUrl, shortUrl: `${url.origin}/${shortId}` }, 201);
+        }
+
+        const shortLinkMatch = url.pathname.match(/^\/api\/admin\/short-links\/([A-Za-z0-9]{6})$/);
+        if (shortLinkMatch && request.method === "PATCH") {
+          const admin = await requireUser(request, env);
+          await requireAdmin(request, env, admin);
+          const shortId = shortLinkMatch[1];
+          const data = await body(request);
+          const targetUrl = validateDestinationUrl(String(data.targetUrl || "").trim());
+          if (!targetUrl) return json({ error: "転送先には正しいHTTPまたはHTTPSのURLを入力してください（最大2,048文字）。" }, 400);
+          const existing = await env.DB.prepare("SELECT short_id,target_url FROM short_links WHERE short_id=?").bind(shortId).first();
+          if (!existing) return json({ error: "短縮URLが見つかりません。" }, 404);
+          await env.DB.prepare("UPDATE short_links SET target_url=?,updated_at=CURRENT_TIMESTAMP WHERE short_id=?")
+            .bind(targetUrl, shortId).run();
+          await env.DB.prepare(
+            "INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)"
+          ).bind(id(), admin.id, "short_link_update", shortId, JSON.stringify({ previousUrl: existing.target_url, targetUrl })).run();
+          return json({ ok: true, shortId, targetUrl, shortUrl: `${url.origin}/${shortId}` });
+        }
+
+        if (shortLinkMatch && request.method === "DELETE") {
+          const admin = await requireUser(request, env);
+          await requireAdmin(request, env, admin);
+          const shortId = shortLinkMatch[1];
+          const existing = await env.DB.prepare("SELECT short_id,target_url FROM short_links WHERE short_id=?").bind(shortId).first();
+          if (!existing) return json({ error: "短縮URLが見つかりません。" }, 404);
+          await env.DB.prepare("DELETE FROM short_links WHERE short_id=?").bind(shortId).run();
+          await env.DB.prepare(
+            "INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)"
+          ).bind(id(), admin.id, "short_link_delete", shortId, JSON.stringify({ targetUrl: existing.target_url })).run();
+          return json({ ok: true });
         }
 
         if (url.pathname === "/api/admin/user-deletion-code" && request.method === "POST") {

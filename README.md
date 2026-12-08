@@ -158,3 +158,23 @@ npx wrangler d1 migrations apply DB --remote
 - パスワード変更には現在のパスワードが必要です。新しいパスワードは12〜128文字です。
 - パスワード変更時は全ログインセッションを無効化し、再ログインを求めます。
 - この機能の追加にD1マイグレーションは不要です。
+
+
+## URL短縮機能（追加）
+
+- 管理者端末として登録済みの管理者だけが短縮URLを作成・一覧・編集・削除できます。
+- 短縮IDは英大文字・英小文字・数字からなる、完全ランダムな6文字です。生成時に重複を確認し、衝突した場合は再生成します。
+- 転送先はHTTP/HTTPSのみ受け付け、ユーザー情報を含むURLや不正なURLは拒否します。
+- 短縮URLへのアクセスは登録先へHTTP 302で転送します。
+- 作成・編集・削除は `admin_audit_logs` に記録します。
+- ログイン／新規登録画面には「β版」ラベルを表示します。
+
+### D1マイグレーション
+
+追加した `migrations/0004_short_links.sql` を適用してください。
+
+```bash
+npx wrangler d1 migrations apply DB --remote
+```
+
+短縮URLのルートをWorkerで処理するため、`wrangler.toml` のAssets設定は `run_worker_first = true` としています。Workerで処理しない通常のファイル要求は、従来どおり `env.ASSETS.fetch(request)` に渡されます。

@@ -43,3 +43,8 @@
 .account-divider{height:1px;background:#edf0f5;margin:22px 0}
 .account-form button{justify-self:start}
 .account-form button:disabled{opacity:.6;cursor:wait}
+
+
+/* β版ラベル */
+.auth-panel{position:relative;padding-top:18px}.beta-label{display:inline-flex;align-items:center;margin:0 0 14px;padding:4px 11px;border-radius:999px;background:#fff3d6;color:#8a5a00;font-size:12px;font-weight:800;letter-spacing:.08em}
+.short-link-form{grid-template-columns:minmax(0,1fr) auto;align-items:end;margin:16px 0 20px}.short-link-row{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:14px;border:1px solid #e8edf4;border-radius:12px;background:#fff}.short-link-meta{display:grid;gap:5px;min-width:0}.short-link-meta a{overflow-wrap:anywhere;color:#315eb5;font-weight:700}.short-link-meta small{overflow-wrap:anywhere;color:#758197}.short-link-actions{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end}.short-link-actions button{white-space:nowrap}@media(max-width:720px){.short-link-form{grid-template-columns:1fr}.short-link-row{flex-direction:column}.short-link-actions{justify-content:flex-start}}

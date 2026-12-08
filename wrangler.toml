@@ -5,7 +5,8 @@ compatibility_date = "2026-11-26"
 [assets]
 directory = "./public"
 binding = "ASSETS"
-run_worker_first = ["/api/*"]
+# Worker側で短縮IDのリダイレクトも処理するため、全パスをWorker優先にする。
+run_worker_first = true
 
 [[d1_databases]]
 binding = "DB"
