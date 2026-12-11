@@ -10,7 +10,10 @@
 <body>
   <header class="topbar">
     <a class="brand" href="/">Seria <span>Site Management</span></a>
-    <nav><button id="logoutBtn" class="ghost hidden">ログアウト</button></nav>
+    <nav class="topbar-actions">
+      <button id="menuToggleBtn" class="ghost menu-toggle hidden" type="button" aria-controls="appSidebar" aria-expanded="false">☰ メニュー</button>
+      <button id="logoutBtn" class="ghost hidden">ログアウト</button>
+    </nav>
   </header>
   <main class="wrap">
     <section id="notice" class="notice hidden" role="status"></section>
@@ -59,7 +62,22 @@
         <span id="rolePill" class="pill">利用者</span>
       </div>
 
-      <section id="accountSettingsPanel" class="panel">
+      <div class="workspace-shell">
+        <button id="menuBackdrop" class="menu-backdrop" type="button" aria-label="メニューを閉じる"></button>
+        <aside id="appSidebar" class="sidebar" aria-label="メインメニュー">
+          <p class="sidebar-label">MENU</p>
+          <nav class="side-nav">
+            <button type="button" class="side-nav-item active" data-page-target="requests"><span class="nav-icon">▤</span><span>依頼一覧</span></button>
+            <button type="button" class="side-nav-item" data-page-target="account"><span class="nav-icon">⚙</span><span>アカウント設定</span></button>
+            <button type="button" class="side-nav-item admin-nav hidden" data-page-target="device"><span class="nav-icon">⌘</span><span>端末登録</span></button>
+            <button type="button" class="side-nav-item admin-nav hidden" data-page-target="users"><span class="nav-icon">♙</span><span>ユーザー管理</span></button>
+            <button type="button" class="side-nav-item admin-nav hidden" data-page-target="email"><span class="nav-icon">✉</span><span>メール送信</span></button>
+            <button type="button" class="side-nav-item admin-nav hidden" data-page-target="shortlinks"><span class="nav-icon">↗</span><span>URL短縮管理</span></button>
+          </nav>
+          <div class="sidebar-note"><strong>SDM</strong><span>Site support workspace</span></div>
+        </aside>
+        <div class="workspace-main">
+      <section id="accountSettingsPanel" class="panel" data-page="account">
         <h2>アカウント設定</h2>
         <p class="muted">登録した名前やパスワードを変更できます。</p>
         <form id="nameChangeForm" class="form account-form">
@@ -76,7 +94,7 @@
         </form>
       </section>
 
-      <section id="adminEnroll" class="panel hidden">
+      <section id="adminEnroll" class="panel hidden" data-page="device">
         <h2>管理者端末の登録</h2>
         <p class="muted">このブラウザを管理者端末として登録します。管理者用の登録コードが必要です。</p>
         <form id="deviceForm" class="form inline-form">
@@ -86,12 +104,12 @@
         </form>
       </section>
 
-      <section id="adminUsersPanel" class="panel hidden">
+      <section id="adminUsersPanel" class="panel hidden" data-page="users">
         <div class="section-head"><div><h2>一般ユーザー管理</h2><p class="muted">管理者専用。削除時はメール認証が必要です。</p></div><button id="refreshUsersBtn" class="ghost">ユーザー更新</button></div>
         <div id="adminUsersList" class="request-list"><p class="muted">読み込み中...</p></div>
       </section>
 
-      <section id="adminShortLinksPanel" class="panel hidden">
+      <section id="adminShortLinksPanel" class="panel hidden" data-page="shortlinks">
         <div class="section-head"><div><h2>URL短縮管理</h2><p class="muted">管理者専用。6文字のランダムIDで短縮URLを作成・編集・削除できます。</p></div><button id="refreshShortLinksBtn" class="ghost" type="button">一覧を更新</button></div>
         <form id="shortLinkForm" class="form short-link-form">
           <label>転送先URL<input name="targetUrl" type="url" maxlength="2048" placeholder="https://example.com/long-page" required></label>
@@ -100,7 +118,7 @@
         <div id="shortLinksList" class="request-list"><p class="muted">短縮URLを読み込み中...</p></div>
       </section>
 
-      <section id="adminEmailPanel" class="panel hidden">
+      <section id="adminEmailPanel" class="panel hidden" data-page="email">
         <h2>ユーザーへのメール送信</h2>
         <p class="muted">管理者専用。確認済みメールアドレスを持つ一般ユーザーへ、全員または選択した複数人に送信できます。</p>
         <p class="hint">送信元は設定済みの EMAIL_FROM を使用します。サービス運営上のお知らせ用です。広告・宣伝メールには受信同意と配信停止機能が別途必要です。一度に最大1,000人まで送信できます。</p>
@@ -130,7 +148,7 @@
         </form>
       </section>
 
-      <section id="requestFormPanel" class="panel">
+      <section id="requestFormPanel" class="panel" data-page="requests">
         <h2>新しい制作依頼</h2>
         <p id="roomLimitNotice" class="hint" aria-live="polite">作成できるルームは最大3つです。</p>
         <form id="requestForm" class="form">
@@ -141,12 +159,12 @@
         </form>
       </section>
 
-      <section class="panel">
+      <section id="requestsPanel" class="panel" data-page="requests">
         <div class="section-head"><div><h2 id="listTitle">自分の依頼</h2><p class="muted">依頼を選択すると個人チャットを開けます。</p></div><button id="refreshBtn" class="ghost">更新</button></div>
         <div id="requestList" class="request-list"><p class="muted">読み込み中...</p></div>
       </section>
 
-      <section id="chatPanel" class="panel hidden">
+      <section id="chatPanel" class="panel hidden" data-page="requests">
         <div class="section-head"><div><p class="eyebrow">PRIVATE CHAT</p><h2 id="chatTitle">依頼チャット</h2><p id="chatConnectionStatus" class="hint" aria-live="polite">未接続</p></div><div class="chat-admin-actions"><button id="deleteChatAll" class="danger hidden">チャット全削除</button><button id="closeChat" class="ghost">閉じる</button></div></div>
         <div id="chatMessages" class="messages" aria-live="polite"></div>
         <form id="messageForm" class="send-form">
@@ -155,6 +173,8 @@
         </form>
         <p class="hint">このチャットは依頼者本人と管理者だけが閲覧できます。</p>
       </section>
+        </div>
+      </div>
     </section>
   </main>
   <footer>Seria Site Management · Private support portal</footer>

@@ -22,25 +22,63 @@ function notice(message, error = false) {
   if (error) el.classList.add("error");
 }
 function clearNotice(){ $("#notice").classList.add("hidden"); }
-function showAuth(){ $("#authView").classList.remove("hidden"); $("#appView").classList.add("hidden"); $("#logoutBtn").classList.add("hidden"); }
+function closeMobileMenu(){
+  $("#appSidebar").classList.remove("menu-open");
+  $("#menuBackdrop").classList.remove("visible");
+  $("#menuToggleBtn").setAttribute("aria-expanded", "false");
+}
+function setActivePage(page){
+  document.querySelectorAll(".workspace-main [data-page]").forEach(panel => {
+    panel.classList.toggle("page-hidden", panel.dataset.page !== page);
+  });
+  document.querySelectorAll("[data-page-target]").forEach(button => {
+    const active = button.dataset.pageTarget === page;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+  closeMobileMenu();
+}
+function showAuth(){
+  closeMobileMenu();
+  $("#authView").classList.remove("hidden");
+  $("#appView").classList.add("hidden");
+  $("#logoutBtn").classList.add("hidden");
+  $("#menuToggleBtn").classList.add("hidden");
+}
 function showApp(){
-  $("#authView").classList.add("hidden"); $("#appView").classList.remove("hidden"); $("#logoutBtn").classList.remove("hidden");
+  $("#authView").classList.add("hidden");
+  $("#appView").classList.remove("hidden");
+  $("#logoutBtn").classList.remove("hidden");
+  $("#menuToggleBtn").classList.remove("hidden");
   $("#welcomeTitle").textContent = `${me.name} さん`;
   $("#accountDisplayName").value = me.name || "";
   $("#rolePill").textContent = me.role === "admin" ? "管理者" : "利用者";
-  $("#adminEnroll").classList.toggle("hidden", me.role !== "admin");
-  $("#adminUsersPanel").classList.toggle("hidden", me.role !== "admin");
-  $("#adminEmailPanel").classList.toggle("hidden", me.role !== "admin");
-  $("#adminShortLinksPanel").classList.toggle("hidden", me.role !== "admin");
-  $("#deleteChatAll").classList.toggle("hidden", me.role !== "admin");
-  $("#requestFormPanel").classList.toggle("hidden", me.role === "admin");
-  $("#listTitle").textContent = me.role === "admin" ? "すべての依頼" : "自分の依頼";
+  const isAdmin = me.role === "admin";
+  $("#adminEnroll").classList.toggle("hidden", !isAdmin);
+  $("#adminUsersPanel").classList.toggle("hidden", !isAdmin);
+  $("#adminEmailPanel").classList.toggle("hidden", !isAdmin);
+  $("#adminShortLinksPanel").classList.toggle("hidden", !isAdmin);
+  document.querySelectorAll(".admin-nav").forEach(item => item.classList.toggle("hidden", !isAdmin));
+  $("#deleteChatAll").classList.toggle("hidden", !isAdmin);
+  $("#requestFormPanel").classList.toggle("hidden", isAdmin);
+  $("#listTitle").textContent = isAdmin ? "すべての依頼" : "自分の依頼";
+  setActivePage("requests");
   loadRequests();
-  if (me.role === "admin") {
+  if (isAdmin) {
     loadAdminUsers();
     loadShortLinks();
   }
 }
+document.querySelectorAll("[data-page-target]").forEach(button => {
+  button.addEventListener("click", () => setActivePage(button.dataset.pageTarget));
+});
+$("#menuToggleBtn").addEventListener("click", () => {
+  const open = $("#appSidebar").classList.toggle("menu-open");
+  $("#menuBackdrop").classList.toggle("visible", open);
+  $("#menuToggleBtn").setAttribute("aria-expanded", String(open));
+});
+$("#menuBackdrop").addEventListener("click", closeMobileMenu);
 document.querySelectorAll(".tab").forEach(btn => btn.addEventListener("click", () => {
   document.querySelectorAll(".tab").forEach(x => x.classList.toggle("active", x === btn));
   $("#loginForm").classList.toggle("hidden", btn.dataset.tab !== "login");
@@ -608,6 +646,7 @@ function scheduleChatReconnect(requestId) {
   }, delay);
 }
 async function openChat(requestId, title = "依頼チャット") {
+  setActivePage("requests");
   closeSocket();
   activeRequest = requestId;
   socketManuallyClosed = false;
