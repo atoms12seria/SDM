@@ -22,10 +22,12 @@ class_name = "ChatRoom"
 tag = "v1"
 new_sqlite_classes = ["ChatRoom"]
 
+# ...
 [vars]
-APP_ORIGIN = "https://sdm.seria-cponry.site/"
+APP_ORIGIN = "https://sdm.gmed.jp/"
 EMAIL_FROM = "Seria Site <no-reply@seria-cponry.jp>"
 SESSION_DAYS = "14"
+# ...
 
 [observability]
 enabled = true
