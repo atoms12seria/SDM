@@ -304,7 +304,7 @@ async function loadShortLinks() {
       row.className = "short-link-row";
       const meta = document.createElement("div");
       meta.className = "short-link-meta";
-      const shortUrl = `${location.origin}/${item.short_id}`;
+      const shortUrl = `https://gmed.jp/${item.short_id}`;
       const link = document.createElement("a");
       link.href = shortUrl;
       link.target = "_blank";

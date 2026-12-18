@@ -214,6 +214,18 @@ export class ChatRoom {
   constructor(state, env) { this.state = state; this.env = env; }
   async fetch(request) {
     const url = new URL(request.url);
+    // Inspect suspicious scanner paths before routing to APIs or Assets.
+    let securityDetection = null;
+    try { securityDetection = classifySecurityPath(url.pathname); }
+    catch { securityDetection = { category: "malformed-path", severity: "MEDIUM" }; }
+    if (securityDetection) {
+      const event = safeRequestMetadata(request, url, securityDetection, "BLOCKED", 404);
+      console.warn("SDM_SECURITY_EVENT", JSON.stringify(event));
+      if (ctx?.waitUntil) ctx.waitUntil(notifySecurity(env, event));
+      else await notifySecurity(env, event);
+      return new Response("Not Found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    }
+
     if (url.pathname === "/connect") {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
@@ -246,18 +258,91 @@ export class ChatRoom {
     console.warn("Chat WebSocket error", error);
   }
 }
+const CANONICAL_SDM_ORIGIN = "https://sdm.seria-cponry.site";
+const SHORT_DOMAIN = "gmed.jp";
+const LEGACY_SDM_HOSTS = new Set(["sdm.gmed.jp"]);
+
+function classifySecurityPath(pathname) {
+  const path = decodeURIComponent(pathname || "/").toLowerCase();
+  const rules = [
+    { category: "secret-files", severity: "HIGH", pattern: /(^|\/)(\.env(?:\.[^/]*)?|\.npmrc|\.pypirc|\.netrc|\.htpasswd|id_(?:rsa|ed25519)|authorized_keys)(?:\/|$)/ },
+    { category: "source-control", severity: "MEDIUM", pattern: /(^|\/)\.(?:git|svn|hg)(?:\/|$)/ },
+    { category: "debug-endpoints", severity: "MEDIUM", pattern: /(^|\/)(?:phpinfo\.php|server-status|actuator(?:\/|$)|debug(?:\/|$)|_profiler(?:\/|$))/ },
+    { category: "database-dumps", severity: "HIGH", pattern: /(^|\/)[^/]*(?:backup|dump|database|db)[^/]*\.(?:sql|sqlite|sqlite3|bak)(?:$|\/)/ },
+    { category: "wordpress-scan", severity: "LOW", pattern: /(^|\/)(?:wp-admin|wp-login\.php|wp-content|xmlrpc\.php)(?:\/|$)/ }
+  ];
+  for (const rule of rules) if (rule.pattern.test(path)) return { category: rule.category, severity: rule.severity };
+  return null;
+}
+
+function safeRequestMetadata(request, url, detection, action, status) {
+  return {
+    event: "sdm_security_event",
+    timestamp: new Date().toISOString(),
+    severity: detection.severity,
+    category: detection.category,
+    method: request.method,
+    hostname: url.hostname,
+    pathname: url.pathname.slice(0, 300),
+    action,
+    status,
+    rayId: request.headers.get("cf-ray") || null,
+    userAgent: (request.headers.get("user-agent") || "").slice(0, 180)
+  };
+}
+
+function notifySecurity(env, event) {
+  const secretName = `DISCORD_WEBHOOK_${event.severity}`;
+  const webhook = env[secretName];
+  if (!webhook) {
+    console.warn("SDM security notification is not configured", { severity: event.severity, category: event.category });
+    return Promise.resolve();
+  }
+  const color = event.severity === "HIGH" ? 0xE74C3C : event.severity === "MEDIUM" ? 0xF1C40F : 0x95A5A6;
+  const payload = {
+    embeds: [{
+      title: `SDM Security Monitor · ${event.severity}`,
+      description: `検出: **${event.category}**\n処理: **${event.action}**`,
+      color,
+      fields: [
+        { name: "Request", value: `\`${event.method} ${event.pathname}\``, inline: false },
+        { name: "Host", value: event.hostname, inline: true },
+        { name: "Response", value: String(event.status), inline: true },
+        { name: "Ray ID", value: event.rayId || "N/A", inline: false }
+      ],
+      timestamp: event.timestamp,
+      footer: { text: "SDM Security Monitor" }
+    }]
+  };
+  return fetch(webhook, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) })
+    .then(response => { if (!response.ok) console.error("SDM security Discord notification failed", { status: response.status, severity: event.severity, category: event.category }); })
+    .catch(error => console.error("SDM security Discord notification error", String(error).slice(0, 200)));
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    // 6文字の短縮IDへのアクセスは登録先へ転送する。
-    if (request.method === "GET" && /^\/[A-Za-z0-9]{6}$/.test(url.pathname)) {
-      const shortId = url.pathname.slice(1);
-      const record = await env.DB.prepare("SELECT target_url FROM short_links WHERE short_id=?").bind(shortId).first();
-      if (!record) return new Response("短縮URLが見つかりません。", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
-      const destination = validateDestinationUrl(record.target_url);
-      if (!destination) return new Response("転送先URLが不正です。", { status: 500, headers: { "content-type": "text/plain; charset=utf-8" } });
-      return new Response(null, { status: 302, headers: { Location: destination, "Cache-Control": "no-store" } });
+    // Canonicalize the secondary SDM hostname. Authentication cookies remain on the canonical host.
+    if (LEGACY_SDM_HOSTS.has(url.hostname)) {
+      return Response.redirect(`${CANONICAL_SDM_ORIGIN}${url.pathname}${url.search}`, 301);
     }
+
+    // Short-link host is reserved for redirects only; it does not expose the SDM application.
+    if (url.hostname === SHORT_DOMAIN || url.hostname === `www.${SHORT_DOMAIN}`) {
+      if (url.pathname === "/" || url.pathname === "/favicon.ico") {
+        return Response.redirect(CANONICAL_SDM_ORIGIN + "/", 302);
+      }
+      if (request.method === "GET" && /^\/[A-Za-z0-9]{6}$/.test(url.pathname)) {
+        const shortId = url.pathname.slice(1);
+        const record = await env.DB.prepare("SELECT target_url FROM short_links WHERE short_id=?").bind(shortId).first();
+        if (!record) return new Response("短縮URLが見つかりません。", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+        const destination = validateDestinationUrl(record.target_url);
+        if (!destination) return new Response("転送先URLが不正です。", { status: 500, headers: { "content-type": "text/plain; charset=utf-8" } });
+        return new Response(null, { status: 302, headers: { Location: destination, "Cache-Control": "no-store" } });
+      }
+      return new Response("Not Found", { status: 404, headers: { "cache-control": "no-store" } });
+    }
+
     if (url.pathname.startsWith("/api/")) {
       if (["POST","PUT","PATCH","DELETE"].includes(request.method) && !sameOrigin(request, env)) {
         return json({ error: "不正なリクエストです。" }, 403);
@@ -606,7 +691,7 @@ export default {
           await env.DB.prepare(
             "INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)"
           ).bind(id(), admin.id, "short_link_create", shortId, JSON.stringify({ targetUrl })).run();
-          return json({ ok: true, shortId, targetUrl, shortUrl: `${url.origin}/${shortId}` }, 201);
+          return json({ ok: true, shortId, targetUrl, shortUrl: `https://${SHORT_DOMAIN}/${shortId}` }, 201);
         }
 
         const shortLinkMatch = url.pathname.match(/^\/api\/admin\/short-links\/([A-Za-z0-9]{6})$/);
@@ -624,7 +709,7 @@ export default {
           await env.DB.prepare(
             "INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)"
           ).bind(id(), admin.id, "short_link_update", shortId, JSON.stringify({ previousUrl: existing.target_url, targetUrl })).run();
-          return json({ ok: true, shortId, targetUrl, shortUrl: `${url.origin}/${shortId}` });
+          return json({ ok: true, shortId, targetUrl, shortUrl: `https://${SHORT_DOMAIN}/${shortId}` });
         }
 
         if (shortLinkMatch && request.method === "DELETE") {
