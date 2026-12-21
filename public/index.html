@@ -73,6 +73,8 @@
             <button type="button" class="side-nav-item admin-nav hidden" data-page-target="users"><span class="nav-icon">♙</span><span>ユーザー管理</span></button>
             <button type="button" class="side-nav-item admin-nav hidden" data-page-target="email"><span class="nav-icon">✉</span><span>メール送信</span></button>
             <button type="button" class="side-nav-item admin-nav hidden" data-page-target="shortlinks"><span class="nav-icon">↗</span><span>URL短縮管理</span></button>
+            <button type="button" class="side-nav-item admin-nav hidden" data-page-target="maintenance"><span class="nav-icon">▦</span><span>データベース管理</span></button>
+            <button type="button" class="side-nav-item admin-nav hidden" data-page-target="monitoring"><span class="nav-icon">◉</span><span>セキュリティ監視</span></button>
           </nav>
           <div class="sidebar-note"><strong>SDM</strong><span>Site support workspace</span></div>
         </aside>
@@ -116,6 +118,40 @@
           <button class="primary" type="submit">短縮URLを作成</button>
         </form>
         <div id="shortLinksList" class="request-list"><p class="muted">短縮URLを読み込み中...</p></div>
+      </section>
+
+      <section id="adminMaintenancePanel" class="panel hidden" data-page="maintenance">
+        <div class="section-head"><div><h2>データベース管理</h2><p class="muted">期限切れの確認コード・ログインセッションを確認し、安全に整理できます。</p></div><button id="refreshMaintenanceBtn" class="ghost" type="button">更新</button></div>
+        <div class="metric-grid">
+          <div class="metric-card"><span>確認コード</span><strong id="maintenanceCodeTotal">-</strong><small id="maintenanceCodeExpired">期限切れ・使用済み：-</small></div>
+          <div class="metric-card"><span>ログインセッション</span><strong id="maintenanceSessionTotal">-</strong><small id="maintenanceSessionExpired">期限切れ：-</small></div>
+        </div>
+        <h3>ユーザー削除用確認コード</h3><p class="hint">使用済み、または期限切れのコードだけ削除できます。有効な未使用コードは削除対象にできません。</p>
+        <div id="deletionCodesList" class="request-list"><p class="muted">読み込み中...</p></div>
+        <h3>ログインセッション</h3><p class="hint">期限切れのセッションだけ削除できます。現在有効なログイン状態には影響しません。</p>
+        <div id="sessionsList" class="request-list"><p class="muted">読み込み中...</p></div>
+        <div class="maintenance-actions"><button id="cleanupMaintenanceBtn" class="danger" type="button" disabled>選択した期限切れデータを削除</button></div>
+      </section>
+
+      <section id="adminMonitoringPanel" class="panel hidden" data-page="monitoring">
+        <div class="section-head"><div><h2>セキュリティ・システム監視</h2><p class="muted">検知イベントはAnalytics Engineに保存し、D1には個別イベントを蓄積しません。</p></div><button id="refreshMonitoringBtn" class="ghost" type="button">更新</button></div>
+        <p id="monitoringNotice" class="hint" aria-live="polite">監視データを読み込んでいます...</p>
+        <h3>セキュリティ検知（過去7日間）</h3>
+        <div class="metric-grid">
+          <div class="metric-card"><span>検知件数</span><strong id="securityTotal">-</strong><small>過去7日間</small></div>
+          <div class="metric-card"><span>HIGH</span><strong id="securityHigh">-</strong><small>高重要度</small></div>
+          <div class="metric-card"><span>MEDIUM</span><strong id="securityMedium">-</strong><small>中重要度</small></div>
+          <div class="metric-card"><span>LOW</span><strong id="securityLow">-</strong><small>低重要度</small></div>
+        </div>
+        <div class="monitoring-columns"><div><h3>検知カテゴリ</h3><div id="securityCategories" class="monitoring-list"></div></div><div><h3>直近の検知イベント</h3><div id="securityRecent" class="monitoring-list"></div></div></div>
+        <h3>Workerシステム状態（過去24時間）</h3>
+        <div class="metric-grid">
+          <div class="metric-card"><span>リクエスト数</span><strong id="workerRequests">-</strong><small>Workers Invocations</small></div>
+          <div class="metric-card"><span>エラー数</span><strong id="workerErrors">-</strong><small id="workerErrorRate">エラー率：-</small></div>
+          <div class="metric-card"><span>平均CPU実行時間</span><strong id="workerCpu">-</strong><small id="workerCpuPercentiles">P50 / P99：-</small></div>
+          <div class="metric-card"><span>平均リクエスト時間</span><strong id="workerDuration">-</strong><small>Cloudflare計測値</small></div>
+        </div>
+        <p class="hint">Workersには常時CPU使用率（%）はありません。CPU実行時間はミリ秒で表示します。統計の反映にはCloudflare側の集計遅延があります。</p>
       </section>
 
       <section id="adminEmailPanel" class="panel hidden" data-page="email">

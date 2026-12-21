@@ -253,10 +253,14 @@ const LEGACY_SDM_HOSTS = new Set(["sdm.gmed.jp"]);
 function classifySecurityPath(pathname) {
   const path = decodeURIComponent(pathname || "/").toLowerCase();
   const rules = [
-    { category: "secret-files", severity: "HIGH", pattern: /(^|\/)(\.env(?:\.[^/]*)?|\.npmrc|\.pypirc|\.netrc|\.htpasswd|id_(?:rsa|ed25519)|authorized_keys)(?:\/|$)/ },
+    { category: "secret-files", severity: "HIGH", pattern: /(^|\/)(\.env(?:\.[^/]*)?|\.npmrc|\.pypirc|\.netrc|\.htpasswd|\.git-credentials|id_(?:rsa|ed25519)|authorized_keys|credentials(?:\.json)?)(?:\/|$)/ },
     { category: "source-control", severity: "MEDIUM", pattern: /(^|\/)\.(?:git|svn|hg)(?:\/|$)/ },
-    { category: "debug-endpoints", severity: "MEDIUM", pattern: /(^|\/)(?:phpinfo\.php|server-status|actuator(?:\/|$)|debug(?:\/|$)|_profiler(?:\/|$))/ },
-    { category: "database-dumps", severity: "HIGH", pattern: /(^|\/)[^/]*(?:backup|dump|database|db)[^/]*\.(?:sql|sqlite|sqlite3|bak)(?:$|\/)/ },
+    { category: "exposed-config", severity: "HIGH", pattern: /(^|\/)(?:wp-config\.php|config\.(?:php|json|ya?ml)|settings\.py|web\.config|\.ds_store|\.bash_history)(?:\/|$)/ },
+    { category: "database-dumps", severity: "HIGH", pattern: /(^|\/)[^/]*(?:backup|dump|database|db)[^/]*\.(?:sql|sqlite|sqlite3|bak|old)(?:$|\/)/ },
+    { category: "backup-archives", severity: "MEDIUM", pattern: /(^|\/)[^/]*(?:backup|archive|snapshot)[^/]*\.(?:zip|tar|tgz|gz|7z|rar)(?:$|\/)/ },
+    { category: "debug-endpoints", severity: "MEDIUM", pattern: /(^|\/)(?:phpinfo\.php|server-status|actuator(?:\/|$)|debug(?:\/|$)|_profiler(?:\/|$)|_debug(?:\/|$)|telescope(?:\/|$)|horizon(?:\/|$))/ },
+    { category: "phpmyadmin-scan", severity: "LOW", pattern: /(^|\/)(?:phpmyadmin|pma|adminer(?:\.php)?)(?:\/|$)/ },
+    { category: "cms-scan", severity: "LOW", pattern: /(^|\/)(?:administrator(?:\/|$)|joomla(?:\/|$)|drupal(?:\/|$)|user\/login(?:\/|$))/ },
     { category: "wordpress-scan", severity: "LOW", pattern: /(^|\/)(?:wp-admin|wp-login\.php|wp-content|xmlrpc\.php)(?:\/|$)/ }
   ];
   for (const rule of rules) if (rule.pattern.test(path)) return { category: rule.category, severity: rule.severity };
@@ -307,6 +311,87 @@ function notifySecurity(env, event) {
     .catch(error => console.error("SDM security Discord notification error", String(error).slice(0, 200)));
 }
 
+async function queryAnalyticsEngine(env, query) {
+  if (!env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_ANALYTICS_TOKEN) {
+    throw new Error("Cloudflare Analyticsの接続設定がありません。");
+  }
+  const endpoint = `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/analytics_engine/sql`;
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Authorization": `Bearer ${env.CLOUDFLARE_ANALYTICS_TOKEN}`, "content-type": "text/plain" },
+    body: query
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || result?.success === false) {
+    throw new Error(`Analytics Engine query failed (${response.status})`);
+  }
+  return Array.isArray(result?.data) ? result.data : Array.isArray(result?.result) ? result.result : [];
+}
+
+async function getWorkerMetrics(env) {
+  if (!env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_ANALYTICS_TOKEN) {
+    return { configured: false, message: "Cloudflare Analyticsの接続設定が必要です。" };
+  }
+  const end = new Date();
+  const start = new Date(end.getTime() - 24 * 60 * 60 * 1000);
+  const query = `query GetWorkersAnalytics($accountTag: string, $datetimeStart: string, $datetimeEnd: string, $scriptName: string) {
+    viewer { accounts(filter: {accountTag: $accountTag}) {
+      workersInvocationsAdaptive(limit: 1000, filter: {
+        scriptName: $scriptName, datetime_geq: $datetimeStart, datetime_leq: $datetimeEnd
+      }) {
+        sum { requests errors cpuTimeUs requestDuration }
+        quantiles { cpuTimeP50 cpuTimeP99 }
+        dimensions { datetime }
+      }
+    } }
+  }`;
+  const response = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+    method: "POST",
+    headers: { "Authorization": `Bearer ${env.CLOUDFLARE_ANALYTICS_TOKEN}`, "content-type": "application/json", "accept": "application/json" },
+    body: JSON.stringify({ query, variables: {
+      accountTag: env.CLOUDFLARE_ACCOUNT_ID,
+      datetimeStart: start.toISOString(),
+      datetimeEnd: end.toISOString(),
+      scriptName: env.CLOUDFLARE_WORKER_NAME || "sdm"
+    } })
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || payload?.errors?.length) throw new Error("Workers Analytics API query failed");
+  const groups = payload?.data?.viewer?.accounts?.[0]?.workersInvocationsAdaptive || [];
+  const totals = groups.reduce((acc, item) => {
+    acc.requests += Number(item.sum?.requests || 0);
+    acc.errors += Number(item.sum?.errors || 0);
+    acc.cpuTimeUs += Number(item.sum?.cpuTimeUs || 0);
+    acc.requestDuration += Number(item.sum?.requestDuration || 0);
+    return acc;
+  }, { requests: 0, errors: 0, cpuTimeUs: 0, requestDuration: 0 });
+  const latest = [...groups].sort((a, b) => new Date(b.dimensions?.datetime || 0) - new Date(a.dimensions?.datetime || 0))[0]?.quantiles || {};
+  return {
+    configured: true,
+    period: "過去24時間",
+    requests: totals.requests,
+    errors: totals.errors,
+    errorRate: totals.requests ? Number((totals.errors / totals.requests * 100).toFixed(2)) : 0,
+    averageCpuMs: totals.requests ? Number((totals.cpuTimeUs / totals.requests / 1000).toFixed(2)) : 0,
+    averageRequestMs: totals.requests ? Number((totals.requestDuration / totals.requests / 1000).toFixed(2)) : 0,
+    cpuP50Ms: Number((Number(latest.cpuTimeP50 || 0) / 1000).toFixed(2)),
+    cpuP99Ms: Number((Number(latest.cpuTimeP99 || 0) / 1000).toFixed(2))
+  };
+}
+
+function writeSecurityAnalytics(env, event) {
+  try {
+    if (!env.SECURITY_EVENTS?.writeDataPoint) return;
+    env.SECURITY_EVENTS.writeDataPoint({
+      blobs: [event.severity, event.category, event.method, event.hostname, event.pathname, event.action, String(event.status)],
+      doubles: [1],
+      indexes: [`${Date.now()}-${crypto.randomUUID()}`]
+    });
+  } catch (error) {
+    console.warn("SDM security analytics write failed", String(error).slice(0, 160));
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -322,6 +407,7 @@ export default {
     if (securityDetection) {
       const event = safeRequestMetadata(request, url, securityDetection, "BLOCKED", 404);
       console.warn("SDM_SECURITY_EVENT", JSON.stringify(event));
+      writeSecurityAnalytics(env, event);
       if (ctx?.waitUntil) ctx.waitUntil(notifySecurity(env, event));
       else await notifySecurity(env, event);
       return new Response("Not Found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
@@ -723,6 +809,77 @@ export default {
             "INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)"
           ).bind(id(), admin.id, "short_link_delete", shortId, JSON.stringify({ targetUrl: existing.target_url })).run();
           return json({ ok: true });
+        }
+
+        if (url.pathname === "/api/admin/maintenance" && request.method === "GET") {
+          const user = await requireUser(request, env);
+          await requireAdmin(request, env, user);
+          const [codes, sessions] = await Promise.all([
+            env.DB.prepare("SELECT id,mode,attempts,expires_at,consumed_at,created_at FROM admin_deletion_codes ORDER BY created_at DESC LIMIT 100").all(),
+            env.DB.prepare("SELECT token_hash,user_id,expires_at,created_at FROM sessions ORDER BY created_at DESC LIMIT 100").all()
+          ]);
+          const current = now();
+          return json({
+            deletionCodes: (codes.results || []).map(row => ({ ...row, expired: Number(row.expires_at) <= current, consumed: row.consumed_at !== null })),
+            sessions: (sessions.results || []).map(row => ({ token_hash: row.token_hash, user_id: row.user_id, expires_at: row.expires_at, created_at: row.created_at, expired: Number(row.expires_at) <= current })),
+            counts: {
+              deletionCodes: (codes.results || []).length,
+              expiredDeletionCodes: (codes.results || []).filter(row => Number(row.expires_at) <= current || row.consumed_at !== null).length,
+              sessions: (sessions.results || []).length,
+              expiredSessions: (sessions.results || []).filter(row => Number(row.expires_at) <= current).length
+            }
+          });
+        }
+
+        if (url.pathname === "/api/admin/maintenance/cleanup" && request.method === "POST") {
+          const user = await requireUser(request, env);
+          await requireAdmin(request, env, user);
+          const data = await body(request);
+          const codeIds = Array.isArray(data.deletionCodeIds) ? [...new Set(data.deletionCodeIds.map(String))].slice(0, 100) : [];
+          const sessionIds = Array.isArray(data.sessionTokenHashes) ? [...new Set(data.sessionTokenHashes.map(String))].slice(0, 100) : [];
+          let deletedCodes = 0;
+          let deletedSessions = 0;
+          for (const codeId of codeIds) {
+            const result = await env.DB.prepare("DELETE FROM admin_deletion_codes WHERE id=? AND (expires_at<=? OR consumed_at IS NOT NULL)").bind(codeId, now()).run();
+            deletedCodes += Number(result.meta?.changes || 0);
+          }
+          for (const tokenHash of sessionIds) {
+            const result = await env.DB.prepare("DELETE FROM sessions WHERE token_hash=? AND expires_at<=?").bind(tokenHash, now()).run();
+            deletedSessions += Number(result.meta?.changes || 0);
+          }
+          if (deletedCodes || deletedSessions) {
+            await env.DB.prepare("INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)")
+              .bind(id(), user.id, "database_expired_data_cleanup", "maintenance", JSON.stringify({ deletedCodes, deletedSessions })).run();
+          }
+          return json({ ok: true, deletedCodes, deletedSessions, message: `${deletedCodes}件の確認コード、${deletedSessions}件の期限切れセッションを削除しました。` });
+        }
+
+        if (url.pathname === "/api/admin/security/overview" && request.method === "GET") {
+          const user = await requireUser(request, env);
+          await requireAdmin(request, env, user);
+          let security = { configured: Boolean(env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_ANALYTICS_TOKEN), total: 0, severity: [], categories: [], recent: [], message: null };
+          if (security.configured) {
+            try {
+              const [severity, categories, recent] = await Promise.all([
+                queryAnalyticsEngine(env, "SELECT blob1 AS severity, SUM(_sample_interval) AS event_count FROM sdm_security_events WHERE timestamp > NOW() - INTERVAL '7' DAY GROUP BY severity ORDER BY event_count DESC FORMAT JSON"),
+                queryAnalyticsEngine(env, "SELECT blob2 AS category, SUM(_sample_interval) AS event_count FROM sdm_security_events WHERE timestamp > NOW() - INTERVAL '7' DAY GROUP BY category ORDER BY event_count DESC LIMIT 20 FORMAT JSON"),
+                queryAnalyticsEngine(env, "SELECT timestamp, blob1 AS severity, blob2 AS category, blob3 AS method, blob4 AS hostname, blob5 AS pathname, blob6 AS action, blob7 AS status FROM sdm_security_events WHERE timestamp > NOW() - INTERVAL '7' DAY ORDER BY timestamp DESC LIMIT 30 FORMAT JSON")
+              ]);
+              security.severity = severity;
+              security.categories = categories;
+              security.recent = recent;
+              security.total = severity.reduce((sum, row) => sum + Number(row.event_count || 0), 0);
+            } catch (error) {
+              security.message = "セキュリティイベント分析を取得できません。Analytics Engineの初回記録後に再読み込みしてください。";
+              console.warn("SDM security analytics query failed", String(error).slice(0, 180));
+            }
+          } else {
+            security.message = "Cloudflare Analyticsの接続設定が必要です。";
+          }
+          let metrics;
+          try { metrics = await getWorkerMetrics(env); }
+          catch (error) { metrics = { configured: false, error: "Workersの稼働統計を取得できませんでした。" }; console.warn("SDM Worker metrics query failed", String(error).slice(0, 180)); }
+          return json({ security, metrics });
         }
 
         if (url.pathname === "/api/admin/user-deletion-code" && request.method === "POST") {

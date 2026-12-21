@@ -122,3 +122,16 @@ button:focus-visible,a:focus-visible{outline:3px solid #91afe9;outline-offset:2p
   .section-head>.ghost{align-self:flex-start}
   .chat-admin-actions{width:100%}
 }
+
+
+/* 管理者向けデータベース・監視ダッシュボード */
+.metric-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:16px 0 22px}
+.metric-card{display:grid;gap:6px;min-width:0;padding:14px;border:1px solid var(--sdm-line);border-radius:12px;background:#fbfcff}
+.metric-card span{font-size:12px;color:var(--sdm-muted);font-weight:700}.metric-card strong{font-size:25px;line-height:1.2;overflow-wrap:anywhere}.metric-card small{font-size:11px;color:var(--sdm-muted)}
+#adminMaintenancePanel h3,#adminMonitoringPanel h3{margin:22px 0 8px;font-size:15px}
+.maintenance-row{display:flex!important;grid-template-columns:auto minmax(0,1fr)!important;align-items:flex-start;gap:12px!important;padding:12px;border:1px solid var(--sdm-line);border-radius:10px;background:#fff;cursor:pointer}
+.maintenance-row input{width:18px;height:18px;flex:0 0 18px;margin:2px 0 0;accent-color:var(--sdm-blue)}
+.maintenance-row-text{display:grid;gap:4px;min-width:0}.maintenance-row-text strong{overflow-wrap:anywhere}.maintenance-row-text small{font-size:11px;color:var(--sdm-muted);line-height:1.5;overflow-wrap:anywhere}
+.maintenance-disabled{opacity:.62;cursor:not-allowed}.maintenance-actions{display:flex;justify-content:flex-end;margin-top:18px}.maintenance-actions button:disabled{opacity:.45;cursor:not-allowed}
+.monitoring-columns{display:grid;grid-template-columns:minmax(180px,.8fr) minmax(0,1.4fr);gap:18px}.monitoring-list{display:grid;gap:8px;min-width:0}.monitoring-item{display:flex;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--sdm-line);border-radius:9px;font-size:12px}.monitoring-event{display:grid;gap:4px;padding:10px 12px;border:1px solid var(--sdm-line);border-radius:9px;min-width:0}.monitoring-event strong{font-size:12px}.monitoring-event code{font-size:11px;overflow-wrap:anywhere;white-space:normal}.monitoring-event small{font-size:10px;color:var(--sdm-muted);overflow-wrap:anywhere}
+@media(max-width:720px){.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.metric-card strong{font-size:22px}.monitoring-columns{grid-template-columns:1fr}}

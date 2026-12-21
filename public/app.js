@@ -59,6 +59,8 @@ function showApp(){
   $("#adminUsersPanel").classList.toggle("hidden", !isAdmin);
   $("#adminEmailPanel").classList.toggle("hidden", !isAdmin);
   $("#adminShortLinksPanel").classList.toggle("hidden", !isAdmin);
+  $("#adminMaintenancePanel").classList.toggle("hidden", !isAdmin);
+  $("#adminMonitoringPanel").classList.toggle("hidden", !isAdmin);
   document.querySelectorAll(".admin-nav").forEach(item => item.classList.toggle("hidden", !isAdmin));
   $("#deleteChatAll").classList.toggle("hidden", !isAdmin);
   $("#requestFormPanel").classList.toggle("hidden", isAdmin);
@@ -68,6 +70,8 @@ function showApp(){
   if (isAdmin) {
     loadAdminUsers();
     loadShortLinks();
+    loadMaintenance();
+    loadMonitoring();
   }
 }
 document.querySelectorAll("[data-page-target]").forEach(button => {
@@ -386,6 +390,119 @@ $("#shortLinkForm").addEventListener("submit", async event => {
   } catch (err) { notice(err.message, true); }
   finally { submit.disabled = false; }
 });
+let maintenanceSelection = { codes: new Set(), sessions: new Set() };
+function formatEpoch(value) {
+  const date = new Date(Number(value) * 1000);
+  return Number.isNaN(date.getTime()) ? "不明" : date.toLocaleString("ja-JP");
+}
+function makeMaintenanceRow(title, detail, checked, onChange) {
+  const row = document.createElement("label"); row.className = "maintenance-row";
+  const input = document.createElement("input"); input.type = "checkbox"; input.checked = checked; input.disabled = !checked && false;
+  input.addEventListener("change", () => onChange(input.checked));
+  const text = document.createElement("span"); text.className = "maintenance-row-text";
+  const strong = document.createElement("strong"); strong.textContent = title;
+  const small = document.createElement("small"); small.textContent = detail;
+  text.append(strong, small); row.append(input, text); return row;
+}
+async function loadMaintenance() {
+  if (me?.role !== "admin") return;
+  try {
+    const data = await api("/api/admin/maintenance");
+    $("#maintenanceCodeTotal").textContent = data.counts.deletionCodes;
+    $("#maintenanceCodeExpired").textContent = `整理可能：${data.counts.expiredDeletionCodes}件（使用済みを含む）`;
+    $("#maintenanceSessionTotal").textContent = data.counts.sessions;
+    $("#maintenanceSessionExpired").textContent = `期限切れ：${data.counts.expiredSessions}件`;
+    const codes = $("#deletionCodesList"); codes.replaceChildren();
+    if (!data.deletionCodes.length) { const p=document.createElement("p"); p.className="muted"; p.textContent="確認コードはありません。"; codes.append(p); }
+    for (const item of data.deletionCodes) {
+      const eligible = item.expired || item.consumed;
+      const status = item.consumed ? "使用済み" : item.expired ? "期限切れ" : "有効・未使用";
+      const detail = `${item.mode === "permanent" ? "完全削除" : "匿名化"}／${status}／失敗回数 ${item.attempts}／作成 ${formatEpoch(item.created_at)}／期限 ${formatEpoch(item.expires_at)}`;
+      const row = makeMaintenanceRow(`確認コード ${item.id.slice(0,8)}…`, detail, maintenanceSelection.codes.has(item.id), checked => { checked ? maintenanceSelection.codes.add(item.id) : maintenanceSelection.codes.delete(item.id); updateMaintenanceButton(); });
+      row.querySelector("input").disabled = !eligible;
+      if (!eligible) row.classList.add("maintenance-disabled");
+      codes.append(row);
+    }
+    const sessions = $("#sessionsList"); sessions.replaceChildren();
+    if (!data.sessions.length) { const p=document.createElement("p"); p.className="muted"; p.textContent="セッションはありません。"; sessions.append(p); }
+    for (const item of data.sessions) {
+      const title = `ユーザー ${item.user_id.slice(0,8)}…`;
+      const detail = `${item.expired ? "期限切れ" : "有効"}／作成 ${item.created_at}／期限 ${formatEpoch(item.expires_at)}`;
+      const row = makeMaintenanceRow(title, detail, maintenanceSelection.sessions.has(item.token_hash), checked => { checked ? maintenanceSelection.sessions.add(item.token_hash) : maintenanceSelection.sessions.delete(item.token_hash); updateMaintenanceButton(); });
+      row.querySelector("input").disabled = !item.expired;
+      if (!item.expired) row.classList.add("maintenance-disabled");
+      // HashはDOM属性・表示に出さず、クロージャ内だけで扱う。
+      row.querySelector("input").dataset.sessionRow = "1";
+      sessions.append(row);
+      row._tokenHash = item.token_hash;
+    }
+    updateMaintenanceButton();
+  } catch (err) { notice(`データベース情報を取得できませんでした：${err.message}`, true); }
+}
+function updateMaintenanceButton() {
+  const button = $("#cleanupMaintenanceBtn");
+  const count = maintenanceSelection.codes.size + maintenanceSelection.sessions.size;
+  button.disabled = count === 0;
+  button.textContent = `選択した期限切れデータを削除（${count}件）`;
+}
+$("#refreshMaintenanceBtn")?.addEventListener("click", loadMaintenance);
+$("#cleanupMaintenanceBtn")?.addEventListener("click", async () => {
+  if (me?.role !== "admin") return;
+  const codeIds = [...maintenanceSelection.codes];
+  // セッション選択値はAPIへ直接送る。画面にはハッシュを表示しない。
+  const sessionRows = [...$("#sessionsList").children];
+  const sessionTokenHashes = sessionRows.filter(row => row.querySelector("input")?.checked).map(row => row._tokenHash).filter(Boolean);
+  const total = codeIds.length + sessionTokenHashes.length;
+  if (!total || !confirm(`選択した${total}件の期限切れ・使用済みデータを削除します。
+有効な確認コードとセッションは削除されません。続行しますか？`)) return;
+  try {
+    const result = await api("/api/admin/maintenance/cleanup", { method: "POST", body: JSON.stringify({ deletionCodeIds: codeIds, sessionTokenHashes }) });
+    maintenanceSelection = { codes: new Set(), sessions: new Set() };
+    notice(result.message); await loadMaintenance();
+  } catch (err) { notice(err.message, true); }
+});
+
+async function loadMonitoring() {
+  if (me?.role !== "admin") return;
+  const noticeEl = $("#monitoringNotice");
+  try {
+    const data = await api("/api/admin/security/overview");
+    const security = data.security || {};
+    noticeEl.textContent = security.message || (security.configured ? "Analytics Engineから監視データを取得しました。" : "Cloudflare Analyticsの接続設定が必要です。");
+    $("#securityTotal").textContent = Number(security.total || 0).toLocaleString("ja-JP");
+    const severityMap = Object.fromEntries((security.severity || []).map(x => [x.severity, Number(x.event_count || 0)]));
+    $("#securityHigh").textContent = (severityMap.HIGH || 0).toLocaleString("ja-JP");
+    $("#securityMedium").textContent = (severityMap.MEDIUM || 0).toLocaleString("ja-JP");
+    $("#securityLow").textContent = (severityMap.LOW || 0).toLocaleString("ja-JP");
+    const categoryList = $("#securityCategories"); categoryList.replaceChildren();
+    for (const item of security.categories || []) {
+      const row = document.createElement("div"); row.className = "monitoring-item";
+      const name = document.createElement("strong"); name.textContent = item.category;
+      const count = document.createElement("span"); count.textContent = Number(item.count || 0).toLocaleString("ja-JP");
+      row.append(name,count); categoryList.append(row);
+    }
+    if (!categoryList.children.length) { const p=document.createElement("p"); p.className="muted"; p.textContent="検知データはまだありません。"; categoryList.append(p); }
+    const recent = $("#securityRecent"); recent.replaceChildren();
+    for (const item of security.recent || []) {
+      const row = document.createElement("div"); row.className = "monitoring-event";
+      const top = document.createElement("strong"); top.textContent = `${item.severity} · ${item.category}`;
+      const path = document.createElement("code"); path.textContent = `${item.method} ${item.pathname}`;
+      const meta = document.createElement("small"); meta.textContent = `${item.timestamp || ""}／${item.status || ""}／${item.action || ""}`;
+      row.append(top,path,meta); recent.append(row);
+    }
+    if (!recent.children.length) { const p=document.createElement("p"); p.className="muted"; p.textContent="直近の検知イベントはありません。"; recent.append(p); }
+    const metrics = data.metrics || {};
+    $("#workerRequests").textContent = metrics.configured ? Number(metrics.requests || 0).toLocaleString("ja-JP") : "未設定";
+    $("#workerErrors").textContent = metrics.configured ? Number(metrics.errors || 0).toLocaleString("ja-JP") : "未設定";
+    $("#workerErrorRate").textContent = metrics.configured ? `エラー率：${metrics.errorRate}%` : (metrics.message || "設定が必要です");
+    $("#workerCpu").textContent = metrics.configured ? `${metrics.averageCpuMs} ms` : "未設定";
+    $("#workerCpuPercentiles").textContent = metrics.configured ? `P50 ${metrics.cpuP50Ms} ms／P99 ${metrics.cpuP99Ms} ms` : "-";
+    $("#workerDuration").textContent = metrics.configured ? `${metrics.averageRequestMs} ms` : "未設定";
+    if (metrics.error) noticeEl.textContent += ` ${metrics.error}`;
+  } catch (err) { noticeEl.textContent = `監視情報を取得できませんでした：${err.message}`; }
+}
+$("#refreshMonitoringBtn")?.addEventListener("click", loadMonitoring);
+
 $("#adminEmailForm").addEventListener("submit", async e => {
   e.preventDefault();
   if (me?.role !== "admin") return;

@@ -37,3 +37,7 @@ head_sampling_rate = 1
 enabled = true
 invocation_logs = true
 
+
+[[analytics_engine_datasets]]
+binding = "SECURITY_EVENTS"
+dataset = "sdm_security_events"
