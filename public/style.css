@@ -61,6 +61,8 @@
 .side-nav-item:hover{background:#f4f6fa;color:var(--sdm-ink)}
 .side-nav-item.active{background:#edf3ff;color:#244f9f}
 .nav-icon{display:inline-flex;width:20px;justify-content:center;font-size:16px;line-height:1}
+.security-alert-dot{display:inline-block;flex:0 0 9px;width:9px;height:9px;margin-left:auto;border-radius:50%;background:#dc2626;box-shadow:0 0 0 3px #fee2e2;animation:security-dot-pulse 1.8s ease-in-out infinite}
+@keyframes security-dot-pulse{0%,100%{box-shadow:0 0 0 2px #fee2e2}50%{box-shadow:0 0 0 5px #fecaca}}
 .sidebar-note{display:grid;gap:2px;margin:24px 9px 2px;padding-top:14px;border-top:1px solid #edf0f5;color:#8a95a8;font-size:10px}
 .sidebar-note strong{color:#5577bb;font-size:12px;letter-spacing:.08em}
 .workspace-main{min-width:0}

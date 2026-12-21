@@ -2,6 +2,11 @@ const $ = s => document.querySelector(s);
 let me = null, activeRequest = null, socket = null;
 let reconnectTimer = null, reconnectAttempts = 0, socketManuallyClosed = false, socketConnecting = false;
 const seenMessageIds = new Set();
+let monitoringPollTimer = null;
+let monitoringFetchInFlight = false;
+let monitoringBaselineReady = false;
+let monitoringSeenEventKeys = new Set();
+let notificationAudioContext = null;
 const deviceKey = "seria_admin_device_id";
 const deviceId = () => {
   let v = localStorage.getItem(deviceKey);
@@ -28,6 +33,7 @@ function closeMobileMenu(){
   $("#menuToggleBtn").setAttribute("aria-expanded", "false");
 }
 function setActivePage(page){
+  if (page === "monitoring") clearSecurityAlert();
   document.querySelectorAll(".workspace-main [data-page]").forEach(panel => {
     panel.classList.toggle("page-hidden", panel.dataset.page !== page);
   });
@@ -40,6 +46,7 @@ function setActivePage(page){
   closeMobileMenu();
 }
 function showAuth(){
+  stopMonitoringPolling();
   closeMobileMenu();
   $("#authView").classList.remove("hidden");
   $("#appView").classList.add("hidden");
@@ -71,7 +78,7 @@ function showApp(){
     loadAdminUsers();
     loadShortLinks();
     loadMaintenance();
-    loadMonitoring();
+    startMonitoringPolling();
   }
 }
 document.querySelectorAll("[data-page-target]").forEach(button => {
@@ -129,7 +136,7 @@ $("#registerForm").addEventListener("submit", async e => {
 
 $("#logoutBtn").addEventListener("click", async () => {
   try { await api("/api/auth/logout",{method:"POST",body:"{}"}); } catch {}
-  closeSocket(); me=null; showAuth(); notice("ログアウトしました。");
+  closeSocket(); me=null; stopMonitoringPolling(); showAuth(); notice("ログアウトしました。");
 });
 
 $("#nameChangeForm").addEventListener("submit", async e => {
@@ -462,12 +469,96 @@ $("#cleanupMaintenanceBtn")?.addEventListener("click", async () => {
   } catch (err) { notice(err.message, true); }
 });
 
+function securityEventKey(item) {
+  return [item.timestamp, item.severity, item.category, item.method, item.hostname, item.pathname, item.action, item.status]
+    .map(value => String(value ?? ""))
+    .join("|");
+}
+function clearSecurityAlert() {
+  $("#securityAlertDot")?.classList.add("hidden");
+}
+function showSecurityAlert() {
+  $("#securityAlertDot")?.classList.remove("hidden");
+}
+async function unlockNotificationAudio() {
+  if (notificationAudioContext) {
+    if (notificationAudioContext.state === "suspended") {
+      try { await notificationAudioContext.resume(); } catch {}
+    }
+    return;
+  }
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return;
+  try {
+    notificationAudioContext = new AudioContextClass();
+    if (notificationAudioContext.state === "suspended") await notificationAudioContext.resume();
+  } catch {
+    notificationAudioContext = null;
+  }
+}
+window.addEventListener("pointerdown", unlockNotificationAudio, { once: true });
+window.addEventListener("keydown", unlockNotificationAudio, { once: true });
+function playSecurityPing() {
+  const context = notificationAudioContext;
+  if (!context || context.state !== "running") return;
+  const startAt = context.currentTime + 0.015;
+  // 短い2音で「ピコン」を表現。新着が複数件でも、この関数は1回だけ呼び出す。
+  [[880, 0], [1174.66, 0.105]].forEach(([frequency, offset]) => {
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    const start = startAt + offset;
+    oscillator.type = "sine";
+    oscillator.frequency.setValueAtTime(frequency, start);
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(0.12, start + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.16);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.start(start);
+    oscillator.stop(start + 0.17);
+  });
+}
+function startMonitoringPolling() {
+  stopMonitoringPolling();
+  monitoringBaselineReady = false;
+  monitoringSeenEventKeys = new Set();
+  loadMonitoring();
+  monitoringPollTimer = window.setInterval(() => loadMonitoring(), 60000);
+}
+function stopMonitoringPolling() {
+  if (monitoringPollTimer !== null) {
+    window.clearInterval(monitoringPollTimer);
+    monitoringPollTimer = null;
+  }
+  monitoringFetchInFlight = false;
+  monitoringBaselineReady = false;
+  monitoringSeenEventKeys = new Set();
+  clearSecurityAlert();
+}
 async function loadMonitoring() {
-  if (me?.role !== "admin") return;
+  if (me?.role !== "admin" || monitoringFetchInFlight) return;
+  monitoringFetchInFlight = true;
   const noticeEl = $("#monitoringNotice");
   try {
     const data = await api("/api/admin/security/overview");
     const security = data.security || {};
+    const currentEvents = Array.isArray(security.recent) ? security.recent : [];
+    const currentKeys = currentEvents.map(securityEventKey);
+    if (!monitoringBaselineReady) {
+      // 初回取得時点のイベントは既存分として扱い、ログイン直後の誤通知を防ぐ。
+      monitoringSeenEventKeys = new Set(currentKeys);
+      monitoringBaselineReady = true;
+    } else {
+      const newEvents = currentEvents.filter(item => !monitoringSeenEventKeys.has(securityEventKey(item)));
+      if (newEvents.length) {
+        if (document.querySelector('[data-page="monitoring"]:not(.page-hidden)')) clearSecurityAlert();
+        else showSecurityAlert();
+        playSecurityPing();
+      }
+      for (const key of currentKeys) monitoringSeenEventKeys.add(key);
+      // 直近30件のAPI応答を前提に、重複判定用キーが無制限に増えないよう制限。
+      if (monitoringSeenEventKeys.size > 120) monitoringSeenEventKeys = new Set([...monitoringSeenEventKeys].slice(-90));
+    }
     noticeEl.textContent = security.message || (security.configured ? "Analytics Engineから監視データを取得しました。" : "Cloudflare Analyticsの接続設定が必要です。");
     $("#securityTotal").textContent = Number(security.total || 0).toLocaleString("ja-JP");
     const severityMap = Object.fromEntries((security.severity || []).map(x => [x.severity, Number(x.event_count || 0)]));
@@ -500,6 +591,7 @@ async function loadMonitoring() {
     $("#workerDuration").textContent = metrics.configured ? `${metrics.averageRequestMs} ms` : "未設定";
     if (metrics.error) noticeEl.textContent += ` ${metrics.error}`;
   } catch (err) { noticeEl.textContent = `監視情報を取得できませんでした：${err.message}`; }
+  finally { monitoringFetchInFlight = false; }
 }
 $("#refreshMonitoringBtn")?.addEventListener("click", loadMonitoring);
 
