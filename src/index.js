@@ -214,18 +214,6 @@ export class ChatRoom {
   constructor(state, env) { this.state = state; this.env = env; }
   async fetch(request) {
     const url = new URL(request.url);
-    // Inspect suspicious scanner paths before routing to APIs or Assets.
-    let securityDetection = null;
-    try { securityDetection = classifySecurityPath(url.pathname); }
-    catch { securityDetection = { category: "malformed-path", severity: "MEDIUM" }; }
-    if (securityDetection) {
-      const event = safeRequestMetadata(request, url, securityDetection, "BLOCKED", 404);
-      console.warn("SDM_SECURITY_EVENT", JSON.stringify(event));
-      if (ctx?.waitUntil) ctx.waitUntil(notifySecurity(env, event));
-      else await notifySecurity(env, event);
-      return new Response("Not Found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
-    }
-
     if (url.pathname === "/connect") {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
@@ -325,6 +313,18 @@ export default {
     // Canonicalize the secondary SDM hostname. Authentication cookies remain on the canonical host.
     if (LEGACY_SDM_HOSTS.has(url.hostname)) {
       return Response.redirect(`${CANONICAL_SDM_ORIGIN}${url.pathname}${url.search}`, 301);
+    }
+
+    // Inspect suspicious scanner paths before routing to APIs or Assets.
+    let securityDetection = null;
+    try { securityDetection = classifySecurityPath(url.pathname); }
+    catch { securityDetection = { category: "malformed-path", severity: "MEDIUM" }; }
+    if (securityDetection) {
+      const event = safeRequestMetadata(request, url, securityDetection, "BLOCKED", 404);
+      console.warn("SDM_SECURITY_EVENT", JSON.stringify(event));
+      if (ctx?.waitUntil) ctx.waitUntil(notifySecurity(env, event));
+      else await notifySecurity(env, event);
+      return new Response("Not Found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
     }
 
     // Short-link host is reserved for redirects only; it does not expose the SDM application.
