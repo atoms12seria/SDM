@@ -66,6 +66,7 @@ function showApp(){
   $("#adminUsersPanel").classList.toggle("hidden", !isAdmin);
   $("#adminEmailPanel").classList.toggle("hidden", !isAdmin);
   $("#adminShortLinksPanel").classList.toggle("hidden", !isAdmin);
+  $("#adminGmedSupportersPanel").classList.toggle("hidden", !isAdmin);
   $("#adminMaintenancePanel").classList.toggle("hidden", !isAdmin);
   $("#adminMonitoringPanel").classList.toggle("hidden", !isAdmin);
   document.querySelectorAll(".admin-nav").forEach(item => item.classList.toggle("hidden", !isAdmin));
@@ -77,6 +78,7 @@ function showApp(){
   if (isAdmin) {
     loadAdminUsers();
     loadShortLinks();
+    loadGmedSupporters();
     loadMaintenance();
     startMonitoringPolling();
   }
@@ -397,6 +399,47 @@ $("#shortLinkForm").addEventListener("submit", async event => {
   } catch (err) { notice(err.message, true); }
   finally { submit.disabled = false; }
 });
+async function loadGmedSupporters() {
+  if (me?.role !== "admin") return;
+  const list = $("#gmedSupportersList");
+  list.replaceChildren();
+  try {
+    const data = await api("/api/admin/gmed/supporters");
+    if (!data.supporters?.length) { const empty = document.createElement("p"); empty.className = "muted"; empty.textContent = "支援者アカウントはまだありません。"; list.append(empty); return; }
+    for (const account of data.supporters) {
+      const row = document.createElement("div"); row.className = "short-link-row";
+      const meta = document.createElement("div"); meta.className = "short-link-meta";
+      const title = document.createElement("strong"); title.textContent = account.login_id;
+      const detail = document.createElement("small"); detail.textContent = `広告レベル ${account.ad_level} · ${account.status === "active" ? "有効" : "停止中"} · 端末 ${account.device_registered_at ? "登録済み" : "未登録"}`;
+      const last = document.createElement("small"); last.textContent = `最終ログイン：${account.last_login_at || "なし"}`;
+      meta.append(title, detail, last);
+      const actions = document.createElement("div"); actions.className = "short-link-actions";
+      const level = document.createElement("select"); level.setAttribute("aria-label", `${account.login_id}の広告レベル`);
+      for (const [value,label] of [[1,"完全表示"],[2,"一部表示"],[3,"完全非表示"]]) { const option=document.createElement("option"); option.value=String(value); option.textContent=label; option.selected=Number(account.ad_level)===value; level.append(option); }
+      const save = document.createElement("button"); save.type="button"; save.className="ghost"; save.textContent="レベル変更";
+      save.addEventListener("click", async()=>{ try { await api(`/api/admin/gmed/supporters/${encodeURIComponent(account.id)}`,{method:"PATCH",body:JSON.stringify({adLevel:Number(level.value)})}); notice("広告表示レベルを更新しました。"); await loadGmedSupporters(); } catch(err){ notice(err.message,true); } });
+      const toggle = document.createElement("button"); toggle.type="button"; toggle.className=account.status==="active"?"danger":"ghost"; toggle.textContent=account.status==="active"?"利用停止":"利用再開";
+      toggle.addEventListener("click",async()=>{ const status=account.status==="active"?"disabled":"active"; if(!confirm(`${account.login_id}を${status==="active"?"利用再開":"利用停止"}しますか？`))return; try{await api(`/api/admin/gmed/supporters/${encodeURIComponent(account.id)}`,{method:"PATCH",body:JSON.stringify({status})});notice("アカウント状態を更新しました。");await loadGmedSupporters();}catch(err){notice(err.message,true);} });
+      const reset = document.createElement("button"); reset.type="button"; reset.className="ghost"; reset.textContent="端末解除"; reset.disabled=!account.device_registered_at;
+      reset.addEventListener("click",async()=>{if(!confirm(`${account.login_id}の登録端末を解除しますか？`))return;try{await api("/api/admin/gmed/supporters/device-reset",{method:"POST",body:JSON.stringify({accountId:account.id})});notice("端末登録を解除しました。");await loadGmedSupporters();}catch(err){notice(err.message,true);} });
+      actions.append(level,save,toggle,reset); row.append(meta,actions); list.append(row);
+    }
+  } catch (err) { const error=document.createElement("p"); error.className="muted"; error.textContent=`一覧を読み込めませんでした：${err.message}`; list.append(error); }
+}
+$("#refreshGmedSupportersBtn").addEventListener("click", loadGmedSupporters);
+$("#gmedSupporterForm").addEventListener("submit", async event => {
+  event.preventDefault(); const form=event.currentTarget; const values=Object.fromEntries(new FormData(form));
+  const button=form.querySelector("button[type=submit]"); button.disabled=true;
+  try {
+    const result=await api("/api/admin/gmed/supporters",{method:"POST",body:JSON.stringify({loginId:String(values.loginId||"").trim(),adLevel:Number(values.adLevel)})});
+    const box=$("#gmedIssuedCredentials"); box.replaceChildren(); box.classList.remove("hidden","error");
+    const heading=document.createElement("strong"); heading.textContent="発行しました。初期パスワードはこの画面で一度だけ表示されます。";
+    const creds=document.createElement("p"); creds.textContent=`ログインID：${result.loginId}\n初期パスワード：${result.initialPassword}`; creds.style.whiteSpace="pre-wrap";
+    const copy=document.createElement("button"); copy.type="button"; copy.className="ghost"; copy.textContent="認証情報をコピー"; copy.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(`ログインID: ${result.loginId}\n初期パスワード: ${result.initialPassword}`);notice("認証情報をコピーしました。");}catch{notice("コピーできませんでした。画面から手動で控えてください。",true);}});
+    box.append(heading,creds,copy); form.reset(); await loadGmedSupporters(); notice("支援者アカウントを発行しました。");
+  } catch(err){notice(err.message,true);} finally{button.disabled=false;}
+});
+
 let maintenanceSelection = { codes: new Set(), sessions: new Set() };
 function formatEpoch(value) {
   const date = new Date(Number(value) * 1000);

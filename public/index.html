@@ -73,6 +73,7 @@
             <button type="button" class="side-nav-item admin-nav hidden" data-page-target="users"><span class="nav-icon">♙</span><span>ユーザー管理</span></button>
             <button type="button" class="side-nav-item admin-nav hidden" data-page-target="email"><span class="nav-icon">✉</span><span>メール送信</span></button>
             <button type="button" class="side-nav-item admin-nav hidden" data-page-target="shortlinks"><span class="nav-icon">↗</span><span>URL短縮管理</span></button>
+            <button type="button" class="side-nav-item admin-nav hidden" data-page-target="gmedsupporters"><span class="nav-icon">♧</span><span>gmed支援者管理</span></button>
             <button type="button" class="side-nav-item admin-nav hidden" data-page-target="maintenance"><span class="nav-icon">▦</span><span>データベース管理</span></button>
             <button type="button" class="side-nav-item admin-nav hidden" data-page-target="monitoring"><span class="nav-icon">◉</span><span>セキュリティ監視</span><span id="securityAlertDot" class="security-alert-dot hidden" aria-label="未確認の新着イベント" title="未確認の新着イベント"></span></button>
           </nav>
@@ -118,6 +119,17 @@
           <button class="primary" type="submit">短縮URLを作成</button>
         </form>
         <div id="shortLinksList" class="request-list"><p class="muted">短縮URLを読み込み中...</p></div>
+      </section>
+
+      <section id="adminGmedSupportersPanel" class="panel hidden" data-page="gmedsupporters">
+        <div class="section-head"><div><h2>gmed.jp 支援者管理</h2><p class="muted">支援者IDの発行、広告表示レベル、端末登録の解除を管理します。</p></div><button id="refreshGmedSupportersBtn" class="ghost" type="button">一覧を更新</button></div>
+        <form id="gmedSupporterForm" class="form short-link-form">
+          <label>ログインID（3〜32文字）<input name="loginId" minlength="3" maxlength="32" pattern="[A-Za-z0-9._-]{3,32}" placeholder="supporter_001" required></label>
+          <label>広告表示レベル<select name="adLevel"><option value="1">レベル1：完全表示</option><option value="2">レベル2：一部表示</option><option value="3">レベル3：完全非表示</option></select></label>
+          <button class="primary" type="submit">支援者IDを発行</button>
+        </form>
+        <div id="gmedIssuedCredentials" class="notice hidden" role="status"></div>
+        <div id="gmedSupportersList" class="request-list"><p class="muted">読み込み中...</p></div>
       </section>
 
       <section id="adminMaintenancePanel" class="panel hidden" data-page="maintenance">

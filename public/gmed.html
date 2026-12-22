@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f4f7fc">
+  <meta name="description" content="gmed.jp URL短縮サービス。長いURLを短く、共有しやすく。">
+  <title>gmed.jp | URL短縮サービス</title>
+  <link rel="icon" href="/gmed-icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/gmed.css">
+  <script src="/gmed.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="gmed.jp ホーム">gmed<span>.jp</span></a>
+    <div class="top-actions">
+      <span id="supporterBadge" class="supporter-badge hidden"></span>
+      <button id="supporterLoginOpen" class="button secondary" type="button">支援者ログイン</button>
+      <button id="supporterLogout" class="button secondary hidden" type="button">ログアウト</button>
+    </div>
+  </header>
+  <main class="page-shell">
+    <section class="hero">
+      <p class="eyebrow">SIMPLE URL SHORTENER</p>
+      <h1>長いURLを、<br><span>短くシンプルに。</span></h1>
+      <p class="lead">URLを入力するだけで、共有しやすい短縮URLを作成できます。</p>
+    </section>
+    <div id="notice" class="notice hidden" role="status" aria-live="polite"></div>
+    <div class="content-grid">
+      <section class="main-column">
+        <section class="panel creator-panel" aria-labelledby="createTitle">
+          <div class="panel-heading">
+            <div><p class="eyebrow">CREATE</p><h2 id="createTitle">短縮URLを作成</h2></div>
+            <span class="step-mark">01</span>
+          </div>
+          <form id="shortenForm" class="creator-form">
+            <label for="targetUrl">転送先URL</label>
+            <input id="targetUrl" name="targetUrl" type="url" maxlength="2048" placeholder="https://example.com/your-long-url" autocomplete="url" required>
+            <button class="button primary" type="submit"><span>短縮URLを作成</span><span aria-hidden="true">↗</span></button>
+          </form>
+          <p class="fine-print">HTTP / HTTPS のURLに対応しています。短縮URLを作成すると、入力したURLへ転送されます。</p>
+          <div id="resultPanel" class="result-panel hidden" aria-live="polite">
+            <span class="result-label">作成した短縮URL</span>
+            <div class="result-row"><a id="shortUrlResult" href="#" target="_blank" rel="noopener noreferrer"></a><button id="copyResult" class="button secondary" type="button">コピー</button></div>
+          </div>
+        </section>
+        <section class="info-panel">
+          <h2>使い方</h2>
+          <ol><li>短縮したいURLを入力します。</li><li>「短縮URLを作成」を押します。</li><li>作成されたURLをコピーして共有します。</li></ol>
+        </section>
+        <p class="service-note">短縮URLへのアクセスは、転送先へ直接移動します。転送途中に広告ページは挟みません。</p>
+      </section>
+      <aside class="ad-column" aria-label="広告掲載枠">
+        <div class="ad-slot" id="adSlotPrimary"><span class="ad-label">広告</span><div><strong>広告掲載スペース</strong><p>広告配信の審査・設定完了後に表示されます。</p></div></div>
+        <div class="ad-slot secondary-slot" id="adSlotSecondary"><span class="ad-label">広告</span><div><strong>広告掲載スペース</strong><p>サービス運営を支える掲載枠です。</p></div></div>
+        <div class="supporter-card"><p class="eyebrow">SUPPORTER</p><strong>支援者向け特典</strong><p>発行されたログインIDでログインすると、広告表示レベルに応じた表示設定が適用されます。</p><button id="supporterLoginOpenAside" class="text-button" type="button">支援者ログイン →</button></div>
+      </aside>
+    </div>
+  </main>
+  <footer><span>gmed.jp · Simple URL Shortener</span><span><a href="https://atoms12seria.github.io/atoms-seria/privacy.html" target="_blank" rel="noopener noreferrer">プライバシーポリシー</a> · <a href="https://atoms12seria.github.io/atoms-seria/sdm.html" target="_blank" rel="noopener noreferrer">利用規約</a></span></footer>
+  <dialog id="supporterDialog" class="login-dialog">
+    <form id="supporterLoginForm" method="dialog" class="login-form">
+      <button id="supporterLoginClose" class="dialog-close" type="button" aria-label="閉じる">×</button>
+      <p class="eyebrow">SUPPORTER ACCESS</p><h2>支援者ログイン</h2>
+      <label for="loginId">ログインID</label><input id="loginId" name="loginId" autocomplete="username" required maxlength="32">
+      <label for="loginPassword">パスワード</label><input id="loginPassword" name="password" type="password" autocomplete="current-password" required maxlength="128">
+      <button class="button primary" type="submit">ログイン</button>
+      <p class="fine-print">ログインIDは運営から発行されたものをご利用ください。1アカウントにつき登録できるブラウザ端末は1つです。</p>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -247,6 +247,213 @@ export class ChatRoom {
   }
 }
 const CANONICAL_SDM_ORIGIN = "https://sdm.seria-cponry.site";
+
+const GMED_SESSION_COOKIE = "gmed_sid";
+const gmedCookie = token => `${GMED_SESSION_COOKIE}=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${60 * 60 * 24 * 14}`;
+const clearGmedCookie = `${GMED_SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`;
+function getGmedDeviceId(request) {
+  const value = request.headers.get("X-Gmed-Device");
+  return typeof value === "string" && /^[a-f0-9-]{20,80}$/i.test(value) ? value : "";
+}
+async function currentGmedSupporter(request, env) {
+  const token = getCookie(request, GMED_SESSION_COOKIE);
+  if (!token) return null;
+  const row = await env.DB.prepare(
+    `SELECT a.id,a.login_id,a.ad_level,a.status,s.expires_at
+     FROM gmed_supporter_sessions s JOIN gmed_supporter_accounts a ON a.id=s.account_id
+     WHERE s.token_hash=? AND s.expires_at>? AND a.status='active'`
+  ).bind(await sha256(token), now()).first();
+  return row || null;
+}
+function gmedDiscordNotify(env, event) {
+  const webhook = env.GMED_ADBLOCK_WEBHOOK;
+  if (!webhook) return Promise.resolve();
+  const payload = { embeds: [{
+    title: "gmed.jp · 広告表示診断ログ",
+    description: `状態: **${event.status}**\n種類: **${event.kind}**`,
+    color: event.status === "ad_display_issue" ? 0xE67E22 : 0x3498DB,
+    fields: [
+      { name: "日時", value: event.createdAt, inline: true },
+      { name: "契機", value: event.trigger, inline: true },
+      { name: "端末識別", value: event.deviceTag || "未登録", inline: false },
+      { name: "補足", value: event.note || "なし", inline: false }
+    ],
+    footer: { text: "gmed.jp monitoring · IP / password / raw token omitted" }
+  }], allowed_mentions: { parse: [] } };
+  return fetch(webhook, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) })
+    .then(r => { if (!r.ok) console.error("GMED_DISCORD_NOTIFY_FAILED", r.status); })
+    .catch(e => console.error("GMED_DISCORD_NOTIFY_ERROR", String(e).slice(0, 160)));
+}
+async function gmedLog(env, event, ctx) {
+  await env.DB.prepare(
+    "INSERT INTO gmed_monitor_events(id,account_id,device_hash,event_type,details,created_at) VALUES(?,?,?,?,?,?)"
+  ).bind(id(), event.accountId || null, event.deviceHash || null, event.kind,
+    JSON.stringify({ status: event.status, trigger: event.trigger, note: event.note || null }), new Date().toISOString()).run();
+  if (event.notify) {
+    const task = gmedDiscordNotify(env, {
+      ...event, createdAt: new Date().toISOString(),
+      deviceTag: event.deviceHash ? event.deviceHash.slice(0, 12) : "未登録"
+    });
+    if (ctx?.waitUntil) ctx.waitUntil(task); else await task;
+  }
+}
+async function gmedRateAllowed(env, request, scope, maximum, windowSeconds) {
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  const hash = await sha256(`${env.GMED_IP_HASH_SECRET || env.INTERNAL_SECRET || "gmed-local"}:${scope}:${ip}`);
+  const windowStart = Math.floor(now() / windowSeconds) * windowSeconds;
+  await env.DB.prepare(
+    `INSERT INTO gmed_rate_limits(ip_hash,window_start,request_count) VALUES(?,?,1)
+     ON CONFLICT(ip_hash) DO UPDATE SET
+     request_count=CASE WHEN gmed_rate_limits.window_start < excluded.window_start THEN 1 ELSE gmed_rate_limits.request_count+1 END,
+     window_start=CASE WHEN gmed_rate_limits.window_start < excluded.window_start THEN excluded.window_start ELSE gmed_rate_limits.window_start END`
+  ).bind(hash, windowStart).run();
+  const row = await env.DB.prepare("SELECT request_count FROM gmed_rate_limits WHERE ip_hash=?").bind(hash).first();
+  return Number(row?.request_count || 0) <= maximum;
+}
+async function handleGmedHost(request, env, ctx, url) {
+  if (request.method === "GET" && ["/gmed.css", "/gmed.js", "/gmed-icon.svg"].includes(url.pathname)) {
+    return env.ASSETS.fetch(request);
+  }
+  if (url.pathname === "/" && request.method === "GET") {
+    return env.ASSETS.fetch(new Request(new URL("/gmed.html", request.url).toString(), { method: "GET", headers: request.headers }));
+  }
+  if (url.pathname === "/favicon.ico" && request.method === "GET") {
+    return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400" } });
+  }
+  if (url.pathname === "/api/gmed/short-links" && request.method === "POST") {
+    const data = await body(request);
+    const targetUrl = validateDestinationUrl(String(data.targetUrl || "").trim());
+    if (!targetUrl) return json({ error: "転送先には正しいHTTPまたはHTTPSのURLを入力してください（最大2,048文字）。" }, 400);
+    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+    const ipHash = await sha256(`${env.GMED_IP_HASH_SECRET || env.INTERNAL_SECRET || "gmed-local"}:shortlink:${ip}`);
+    const windowStart = Math.floor(now() / 3600) * 3600;
+    await env.DB.prepare(
+      `INSERT INTO gmed_rate_limits(ip_hash,window_start,request_count) VALUES(?,?,1)
+       ON CONFLICT(ip_hash) DO UPDATE SET
+       request_count=CASE WHEN gmed_rate_limits.window_start < excluded.window_start THEN 1 ELSE gmed_rate_limits.request_count+1 END,
+       window_start=CASE WHEN gmed_rate_limits.window_start < excluded.window_start THEN excluded.window_start ELSE gmed_rate_limits.window_start END`
+    ).bind(ipHash, windowStart).run();
+    const rate = await env.DB.prepare("SELECT request_count FROM gmed_rate_limits WHERE ip_hash=?").bind(ipHash).first();
+    if (Number(rate?.request_count || 0) > 12) return json({ error: "短時間の作成回数が上限に達しました。1時間ほどお待ちください。" }, 429);
+    let shortId = "", created = false;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      shortId = generateShortId(6);
+      try {
+        await env.DB.prepare("INSERT INTO short_links(short_id,target_url,created_by) VALUES(?,?,?)")
+          .bind(shortId, targetUrl, null).run();
+        created = true; break;
+      } catch (error) {
+        const existing = await env.DB.prepare("SELECT short_id FROM short_links WHERE short_id=?").bind(shortId).first();
+        if (!existing) throw error;
+      }
+    }
+    if (!created) return json({ error: "短縮IDの生成に失敗しました。もう一度お試しください。" }, 503);
+    return json({ ok: true, shortId, targetUrl, shortUrl: `https://${SHORT_DOMAIN}/${shortId}` }, 201);
+  }
+  if (url.pathname === "/api/gmed/supporter/login" && request.method === "POST") {
+    const data = await body(request);
+    const loginId = String(data.loginId || "").trim();
+    const password = String(data.password || "");
+    const deviceId = getGmedDeviceId(request);
+    if (!loginId || loginId.length > 32 || !password || password.length > 128 || !deviceId) return json({ error: "ログイン情報または端末情報が不足しています。" }, 400);
+    const loginIp = request.headers.get("CF-Connecting-IP") || "unknown";
+    const loginIpHash = await sha256(`${env.GMED_IP_HASH_SECRET || env.INTERNAL_SECRET || "gmed-local"}:login:${loginIp}`);
+    const loginWindow = Math.floor(now() / 900) * 900;
+    await env.DB.prepare(
+      `INSERT INTO gmed_rate_limits(ip_hash,window_start,request_count) VALUES(?,?,1)
+       ON CONFLICT(ip_hash) DO UPDATE SET
+       request_count=CASE WHEN gmed_rate_limits.window_start < excluded.window_start THEN 1 ELSE gmed_rate_limits.request_count+1 END,
+       window_start=CASE WHEN gmed_rate_limits.window_start < excluded.window_start THEN excluded.window_start ELSE gmed_rate_limits.window_start END`
+    ).bind(loginIpHash, loginWindow).run();
+    const loginRate = await env.DB.prepare("SELECT request_count FROM gmed_rate_limits WHERE ip_hash=?").bind(loginIpHash).first();
+    if (Number(loginRate?.request_count || 0) > 20) return json({ error: "ログイン試行回数が多すぎます。15分ほどお待ちください。" }, 429);
+    const account = await env.DB.prepare("SELECT * FROM gmed_supporter_accounts WHERE login_id=? AND status='active'").bind(loginId).first();
+    if (!account || !(await verifyPassword(password, account.password_hash))) return json({ error: "ログインIDまたはパスワードが違います。" }, 401);
+    const deviceHash = await sha256(deviceId);
+    if (account.device_hash && account.device_hash !== deviceHash) return json({ error: "このアカウントは別の端末に登録されています。端末変更は運営へご連絡ください。" }, 403);
+    if (!account.device_hash) {
+      await env.DB.prepare("UPDATE gmed_supporter_accounts SET device_hash=?,device_registered_at=CURRENT_TIMESTAMP WHERE id=? AND device_hash IS NULL")
+        .bind(deviceHash, account.id).run();
+      const refreshed = await env.DB.prepare("SELECT device_hash FROM gmed_supporter_accounts WHERE id=?").bind(account.id).first();
+      if (refreshed?.device_hash !== deviceHash) return json({ error: "端末登録に失敗しました。もう一度お試しください。" }, 409);
+    }
+    const token = randomToken();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO gmed_supporter_sessions(token_hash,account_id,expires_at) VALUES(?,?,?)").bind(await sha256(token), account.id, now() + 60 * 60 * 24 * 14),
+      env.DB.prepare("UPDATE gmed_supporter_accounts SET last_login_at=CURRENT_TIMESTAMP WHERE id=?").bind(account.id)
+    ]);
+    return new Response(JSON.stringify({ ok: true, loginId: account.login_id, adLevel: account.ad_level }), {
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "set-cookie": gmedCookie(token) }
+    });
+  }
+  if (url.pathname === "/api/gmed/supporter/logout" && request.method === "POST") {
+    const token = getCookie(request, GMED_SESSION_COOKIE);
+    if (token) await env.DB.prepare("DELETE FROM gmed_supporter_sessions WHERE token_hash=?").bind(await sha256(token)).run();
+    return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "set-cookie": clearGmedCookie } });
+  }
+  if (url.pathname === "/api/gmed/supporter/me" && request.method === "GET") {
+    const supporter = await currentGmedSupporter(request, env);
+    return json({ loggedIn: !!supporter, loginId: supporter?.login_id || null, adLevel: supporter?.ad_level || 1 });
+  }
+  if (url.pathname === "/api/gmed/monitor/issue" && request.method === "POST") {
+    if (!(await gmedRateAllowed(env, request, "monitor-issue", 80, 900))) return json({ error: "監視リクエストが多すぎます。しばらくしてから再試行してください。" }, 429);
+    const supporter = await currentGmedSupporter(request, env);
+    const deviceId = getGmedDeviceId(request);
+    const deviceHash = deviceId ? await sha256(deviceId) : null;
+    const token = randomToken(16);
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO gmed_monitor_events(id,account_id,device_hash,event_type,details,created_at)
+         SELECT lower(hex(randomblob(16))),account_id,device_hash,'token_return_missing',
+         '{"status":"unknown","trigger":"expired"}',CURRENT_TIMESTAMP
+         FROM gmed_monitor_tokens WHERE used_at IS NULL AND expires_at < ?`
+      ).bind(now()),
+      env.DB.prepare("DELETE FROM gmed_monitor_tokens WHERE expires_at < ?").bind(now()),
+      env.DB.prepare("INSERT INTO gmed_monitor_tokens(token_hash,account_id,device_hash,expires_at) VALUES(?,?,?,?)")
+        .bind(await sha256(token), supporter?.id || null, deviceHash, now() + 240),
+      env.DB.prepare("DELETE FROM gmed_monitor_events WHERE datetime(created_at) < datetime('now','-30 days')")
+    ]);
+    return json({ token, expiresIn: 240 });
+  }
+  if (url.pathname === "/api/gmed/monitor/return" && request.method === "POST") {
+    const data = await body(request);
+    const token = String(data.token || "");
+    if (!token || token.length > 128) return json({ error: "検知トークンが不正です。" }, 400);
+    const tokenHash = await sha256(token);
+    const row = await env.DB.prepare("SELECT account_id,device_hash,expires_at,used_at FROM gmed_monitor_tokens WHERE token_hash=?").bind(tokenHash).first();
+    if (!row || row.used_at || row.expires_at < now()) return json({ error: "検知トークンが無効または期限切れです。" }, 400);
+    const used = await env.DB.prepare("UPDATE gmed_monitor_tokens SET used_at=? WHERE token_hash=? AND used_at IS NULL AND expires_at>=?")
+      .bind(now(), tokenHash, now()).run();
+    if (!used.meta || used.meta.changes !== 1) return json({ error: "検知トークンは既に使用されています。" }, 409);
+    await gmedLog(env, { accountId: row.account_id, deviceHash: row.device_hash, kind: "token_roundtrip", status: "returned", trigger: String(data.trigger || "access").slice(0, 32), notify: false }, ctx);
+    return json({ ok: true, status: "returned" });
+  }
+  if (url.pathname === "/api/gmed/monitor/report" && request.method === "POST") {
+    if (!(await gmedRateAllowed(env, request, "monitor-report", 12, 900))) return json({ error: "診断報告が多すぎます。" }, 429);
+    const data = await body(request);
+    const kind = String(data.kind || "");
+    if (!["network_unavailable", "ad_slot_unfilled", "ad_script_error"].includes(kind)) return json({ error: "報告種別が不正です。" }, 400);
+    const supporter = await currentGmedSupporter(request, env);
+    const deviceId = getGmedDeviceId(request);
+    const deviceHash = deviceId ? await sha256(deviceId) : null;
+    await gmedLog(env, {
+      accountId: supporter?.id || null, deviceHash, kind,
+      status: kind === "network_unavailable" ? "unknown" : "ad_display_issue",
+      trigger: String(data.trigger || "client").slice(0, 32),
+      note: String(data.note || "").slice(0, 120), notify: kind !== "network_unavailable"
+    }, ctx);
+    return json({ ok: true });
+  }
+  if (request.method === "GET" && /^\/[A-Za-z0-9]{6}$/.test(url.pathname)) {
+    const shortId = url.pathname.slice(1);
+    const record = await env.DB.prepare("SELECT target_url FROM short_links WHERE short_id=?").bind(shortId).first();
+    if (!record) return new Response("短縮URLが見つかりません。", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    const destination = validateDestinationUrl(record.target_url);
+    if (!destination) return new Response("転送先URLが不正です。", { status: 500, headers: { "content-type": "text/plain; charset=utf-8" } });
+    return new Response(null, { status: 302, headers: { Location: destination, "Cache-Control": "no-store" } });
+  }
+  return new Response("Not Found", { status: 404, headers: { "cache-control": "no-store" } });
+}
 const SHORT_DOMAIN = "gmed.jp";
 const LEGACY_SDM_HOSTS = new Set(["sdm.gmed.jp"]);
 
@@ -413,20 +620,16 @@ export default {
       return new Response("Not Found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
     }
 
-    // Short-link host is reserved for redirects only; it does not expose the SDM application.
+    // gmed.jp serves the public short-link creator while preserving direct 6-character redirects.
     if (url.hostname === SHORT_DOMAIN || url.hostname === `www.${SHORT_DOMAIN}`) {
-      if (url.pathname === "/" || url.pathname === "/favicon.ico") {
-        return Response.redirect(CANONICAL_SDM_ORIGIN + "/", 302);
+      if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method) && !sameOrigin(request, env)) {
+        return json({ error: "不正なリクエストです。" }, 403);
       }
-      if (request.method === "GET" && /^\/[A-Za-z0-9]{6}$/.test(url.pathname)) {
-        const shortId = url.pathname.slice(1);
-        const record = await env.DB.prepare("SELECT target_url FROM short_links WHERE short_id=?").bind(shortId).first();
-        if (!record) return new Response("短縮URLが見つかりません。", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
-        const destination = validateDestinationUrl(record.target_url);
-        if (!destination) return new Response("転送先URLが不正です。", { status: 500, headers: { "content-type": "text/plain; charset=utf-8" } });
-        return new Response(null, { status: 302, headers: { Location: destination, "Cache-Control": "no-store" } });
+      try { return await handleGmedHost(request, env, ctx, url); }
+      catch (error) {
+        console.error("GMED_REQUEST_ERROR", String(error?.message || error).slice(0, 200));
+        return json({ error: "処理に失敗しました。時間をおいて再度お試しください。" }, 500);
       }
-      return new Response("Not Found", { status: 404, headers: { "cache-control": "no-store" } });
     }
 
     if (url.pathname.startsWith("/api/")) {
@@ -808,6 +1011,74 @@ export default {
           await env.DB.prepare(
             "INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)"
           ).bind(id(), admin.id, "short_link_delete", shortId, JSON.stringify({ targetUrl: existing.target_url })).run();
+          return json({ ok: true });
+        }
+
+        if (url.pathname === "/api/admin/gmed/supporters" && request.method === "GET") {
+          const admin = await requireUser(request, env);
+          await requireAdmin(request, env, admin);
+          const rows = await env.DB.prepare(
+            "SELECT id,login_id,ad_level,status,device_registered_at,last_login_at,created_at FROM gmed_supporter_accounts ORDER BY created_at DESC LIMIT 500"
+          ).all();
+          return json({ supporters: rows.results || [] });
+        }
+
+        if (url.pathname === "/api/admin/gmed/supporters" && request.method === "POST") {
+          const admin = await requireUser(request, env);
+          await requireAdmin(request, env, admin);
+          const data = await body(request);
+          const loginId = String(data.loginId || "").trim();
+          const adLevel = Number(data.adLevel);
+          if (!/^[A-Za-z0-9._-]{3,32}$/.test(loginId)) return json({ error: "ログインIDは半角英数字・._-の3〜32文字にしてください。" }, 400);
+          if (![1,2,3].includes(adLevel)) return json({ error: "広告レベルが不正です。" }, 400);
+          const initialPassword = randomToken(18);
+          const passwordHashValue = await passwordHash(initialPassword);
+          try {
+            await env.DB.prepare("INSERT INTO gmed_supporter_accounts(id,login_id,password_hash,ad_level,status) VALUES(?,?,?,?, 'active')")
+              .bind(id(), loginId, passwordHashValue, adLevel).run();
+          } catch (error) {
+            const exists = await env.DB.prepare("SELECT id FROM gmed_supporter_accounts WHERE login_id=?").bind(loginId).first();
+            if (exists) return json({ error: "そのログインIDは既に使用されています。" }, 409);
+            throw error;
+          }
+          await env.DB.prepare("INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)")
+            .bind(id(), admin.id, "gmed_supporter_create", loginId, JSON.stringify({ adLevel })).run();
+          return json({ ok: true, loginId, initialPassword, adLevel }, 201);
+        }
+
+        const gmedSupporterMatch = url.pathname.match(/^\/api\/admin\/gmed\/supporters\/([A-Za-z0-9-]{36})$/);
+        if (gmedSupporterMatch && request.method === "PATCH") {
+          const admin = await requireUser(request, env);
+          await requireAdmin(request, env, admin);
+          const data = await body(request);
+          const accountId = gmedSupporterMatch[1];
+          const adLevel = data.adLevel === undefined ? null : Number(data.adLevel);
+          const status = data.status === undefined ? null : String(data.status);
+          if (adLevel !== null && ![1,2,3].includes(adLevel)) return json({ error: "広告レベルが不正です。" }, 400);
+          if (status !== null && !["active","disabled"].includes(status)) return json({ error: "状態が不正です。" }, 400);
+          const existing = await env.DB.prepare("SELECT id,login_id FROM gmed_supporter_accounts WHERE id=?").bind(accountId).first();
+          if (!existing) return json({ error: "支援者アカウントが見つかりません。" }, 404);
+          if (adLevel !== null) await env.DB.prepare("UPDATE gmed_supporter_accounts SET ad_level=? WHERE id=?").bind(adLevel, accountId).run();
+          if (status !== null) {
+            await env.DB.prepare("UPDATE gmed_supporter_accounts SET status=? WHERE id=?").bind(status, accountId).run();
+            if (status === "disabled") await env.DB.prepare("DELETE FROM gmed_supporter_sessions WHERE account_id=?").bind(accountId).run();
+          }
+          await env.DB.prepare("INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)")
+            .bind(id(), admin.id, "gmed_supporter_update", existing.login_id, JSON.stringify({ adLevel, status })).run();
+          return json({ ok: true });
+        }
+
+        if (url.pathname === "/api/admin/gmed/supporters/device-reset" && request.method === "POST") {
+          const admin = await requireUser(request, env);
+          await requireAdmin(request, env, admin);
+          const data = await body(request);
+          const accountId = String(data.accountId || "");
+          const existing = await env.DB.prepare("SELECT id,login_id FROM gmed_supporter_accounts WHERE id=?").bind(accountId).first();
+          if (!existing) return json({ error: "支援者アカウントが見つかりません。" }, 404);
+          await env.DB.prepare("UPDATE gmed_supporter_accounts SET device_hash=NULL,device_registered_at=NULL WHERE id=?").bind(accountId).run();
+          await env.DB.prepare("DELETE FROM gmed_supporter_sessions WHERE account_id=?").bind(accountId).run();
+          await env.DB.prepare("INSERT INTO admin_audit_logs(id,admin_id,action,target_id,details) VALUES(?,?,?,?,?)")
+            .bind(id(), admin.id, "gmed_supporter_device_reset", existing.login_id, "{}").run();
           return json({ ok: true });
         }
 
