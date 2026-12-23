@@ -27,6 +27,7 @@ new_sqlite_classes = ["ChatRoom"]
 APP_ORIGIN = "https://sdm.seria-cponry.site"
 EMAIL_FROM = "Seria Site <no-reply@seria-cponry.jp>"
 SESSION_DAYS = "14"
+SECURITY_AI_ENABLED = "false"
 # ...
 
 [observability]
@@ -41,3 +42,7 @@ invocation_logs = true
 [[analytics_engine_datasets]]
 binding = "SECURITY_EVENTS"
 dataset = "sdm_security_events"
+
+# Workers AIによる二次分析（初期状態は無効。準備後に true へ変更）
+[ai]
+binding = "AI"

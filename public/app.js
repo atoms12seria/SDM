@@ -620,9 +620,18 @@ async function loadMonitoring() {
     for (const item of security.recent || []) {
       const row = document.createElement("div"); row.className = "monitoring-event";
       const top = document.createElement("strong"); top.textContent = `${item.severity} · ${item.category}`;
-      const path = document.createElement("code"); path.textContent = `${item.method} ${item.pathname}`;
-      const meta = document.createElement("small"); meta.textContent = `${item.timestamp || ""}／${item.status || ""}／${item.action || ""}`;
-      row.append(top,path,meta); recent.append(row);
+      const path = document.createElement("code"); path.textContent = `${item.hostname || ""} · ${item.method} ${item.pathname}`;
+      const meta = document.createElement("small"); meta.textContent = `${item.timestamp || ""}／${item.status || ""}／${item.action || ""}／AI: ${item.ai_severity || "未記録"}`;
+      row.append(top,path,meta);
+      if (item.ai_summary) {
+        const analysis = document.createElement("small"); analysis.textContent = `AI分析：${item.ai_summary}`;
+        row.append(analysis);
+      }
+      if (item.ai_recommendation) {
+        const recommendation = document.createElement("small"); recommendation.textContent = `推奨：${item.ai_recommendation}`;
+        row.append(recommendation);
+      }
+      recent.append(row);
     }
     if (!recent.children.length) { const p=document.createElement("p"); p.className="muted"; p.textContent="直近の検知イベントはありません。"; recent.append(p); }
     const metrics = data.metrics || {};

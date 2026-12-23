@@ -148,8 +148,9 @@
       </section>
 
       <section id="adminMonitoringPanel" class="panel hidden" data-page="monitoring">
-        <div class="section-head"><div><h2>セキュリティ・システム監視</h2><p class="muted">検知イベントはAnalytics Engineに保存し、D1には個別イベントを蓄積しません。</p></div><button id="refreshMonitoringBtn" class="ghost" type="button">更新</button></div>
+        <div class="section-head"><div><h2>セキュリティ・システム監視</h2><p class="muted">SDM・gmed.jpの検知イベントをAnalytics Engineに保存します。MEDIUM/HIGHは設定時にWorkers AIで補助分析します。</p></div><button id="refreshMonitoringBtn" class="ghost" type="button">更新</button></div>
         <p id="monitoringNotice" class="hint" aria-live="polite">監視データを読み込んでいます...</p>
+        <p class="hint">AI分析はMEDIUM/HIGHの検知を対象とし、同一パターンは5分間再分析しません。AIは判定を引き上げる補助に限定し、ルール判定より低い重要度には変更しません。</p>
         <h3>セキュリティ検知（過去7日間）</h3>
         <div class="metric-grid">
           <div class="metric-card"><span>検知件数</span><strong id="securityTotal">-</strong><small>過去7日間</small></div>
